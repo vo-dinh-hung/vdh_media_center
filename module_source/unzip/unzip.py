@@ -24,14 +24,20 @@ class UpdaterFrame(wx.Frame):
         self.extract_path = "."
         self.exe_path = "VDHMediaCenter.exe"
 
-        # The "lib" folder is updated on every release, so instead of
-        # merging the new files into the old folder (which would leave
-        # stale files behind), the whole folder is replaced.
-        self.lib_dir_name = "lib"
-        self.lib_path = os.path.join(self.extract_path, self.lib_dir_name)
-        self.lib_backup_path = os.path.join(
-            self.extract_path, self.lib_dir_name + "_old"
-        )
+        # These folders are replaced as a whole on every release, so
+        # instead of merging the new files into the old folders (which
+        # would leave stale files behind), each folder is swapped out.
+        # The old folder is kept as "<name>.old" (e.g. "lib.old") until
+        # the update succeeds, so it can be restored on failure.
+        self.replace_dir_names = ["lib", "docs", "sounds", "lang"]
+        self.dir_paths = {
+            name: os.path.join(self.extract_path, name)
+            for name in self.replace_dir_names
+        }
+        self.dir_backup_paths = {
+            name: os.path.join(self.extract_path, name + ".old")
+            for name in self.replace_dir_names
+        }
 
         # Name of the file this program is currently running as (only set
         # when frozen into an .exe, e.g. via PyInstaller). If the zip
@@ -108,12 +114,21 @@ class UpdaterFrame(wx.Frame):
         wx.CallLater(1000, self.close_application)
 
     # ------------------------------------------------------------------
-    # lib folder replacement helpers
+    # folder replacement helpers (lib, docs, sounds, lang)
     # ------------------------------------------------------------------
-    def is_lib_entry(self, name):
-        """True if the zip entry lives inside the 'lib' folder."""
+    def get_entry_dir(self, name):
+        """Return the replaceable folder name the zip entry lives in
+        (e.g. 'lib'), or None if it is not inside one of them."""
         parts = name.replace("\\", "/").lstrip("/").split("/")
-        return len(parts) > 1 and parts[0].lower() == self.lib_dir_name
+        if len(parts) > 1:
+            top = parts[0].lower()
+            if top in self.dir_paths:
+                return top
+        return None
+
+    def is_replaced_entry(self, name):
+        """True if the zip entry lives inside any replaceable folder."""
+        return self.get_entry_dir(name) is not None
 
     @staticmethod
     def _on_rmtree_error(func, path, exc_info):
@@ -146,39 +161,45 @@ class UpdaterFrame(wx.Frame):
                 time.sleep(delay)
         return False
 
-    def prepare_lib_replacement(self):
-        """Move the current lib folder out of the way.
+    def prepare_dir_replacement(self, name):
+        """Move the current folder out of the way (to '<name>.old').
 
         Returns True if the old folder was kept as a backup (so it can be
         restored if extraction fails), False if there was nothing to back
         up or the old folder had to be deleted instead.
         """
-        # Leftover backup from an earlier interrupted update.
-        if os.path.exists(self.lib_backup_path):
-            self.remove_dir(self.lib_backup_path)
+        dir_path = self.dir_paths[name]
+        backup_path = self.dir_backup_paths[name]
 
-        if not os.path.exists(self.lib_path):
+        # Leftover backup from an earlier interrupted update.
+        if os.path.exists(backup_path):
+            self.remove_dir(backup_path)
+
+        if not os.path.exists(dir_path):
             return False
 
-        if self.rename_dir(self.lib_path, self.lib_backup_path):
+        if self.rename_dir(dir_path, backup_path):
             return True
 
         # Could not rename (some file inside is locked). Fall back to
         # deleting whatever can be deleted; the extraction below will
         # overwrite anything that is left.
-        self.remove_dir(self.lib_path, retries=3)
+        self.remove_dir(dir_path, retries=3)
         return False
 
-    def restore_lib_backup(self):
-        """Roll back to the previous lib folder after a failed update."""
-        if not os.path.exists(self.lib_backup_path):
+    def restore_dir_backup(self, name):
+        """Roll back to the previous folder after a failed update."""
+        dir_path = self.dir_paths[name]
+        backup_path = self.dir_backup_paths[name]
+        if not os.path.exists(backup_path):
             return
-        self.remove_dir(self.lib_path)
-        self.rename_dir(self.lib_backup_path, self.lib_path)
+        self.remove_dir(dir_path)
+        self.rename_dir(backup_path, dir_path)
 
-    def discard_lib_backup(self):
-        if os.path.exists(self.lib_backup_path):
-            self.remove_dir(self.lib_backup_path)
+    def discard_dir_backup(self, name):
+        backup_path = self.dir_backup_paths[name]
+        if os.path.exists(backup_path):
+            self.remove_dir(backup_path)
 
     # ------------------------------------------------------------------
     # unzip.exe (this updater) replacement helpers
@@ -244,7 +265,8 @@ class UpdaterFrame(wx.Frame):
 
     # ------------------------------------------------------------------
     def run_update_process(self):
-        lib_backup_made = False
+        # Folders whose old version is currently kept as "<name>.old".
+        dir_backups_made = []
         self_backup_made = False
         self_old_pending = False
         try:
@@ -261,12 +283,19 @@ class UpdaterFrame(wx.Frame):
                 files = zip_ref.namelist()
                 total_files = len(files)
 
-                # Only replace the lib folder if the new zip actually
-                # contains one, so a broken/partial zip never wipes it.
-                has_lib = any(self.is_lib_entry(f) for f in files)
-                if has_lib:
-                    self.update_status("Replacing lib folder...", 10)
-                    lib_backup_made = self.prepare_lib_replacement()
+                # Only replace a folder if the new zip actually contains
+                # it, so a broken/partial zip never wipes it.
+                dirs_in_zip = {
+                    d for d in (self.get_entry_dir(f) for f in files) if d
+                }
+                dirs_to_replace = [
+                    n for n in self.replace_dir_names if n in dirs_in_zip
+                ]
+                for i, name in enumerate(dirs_to_replace):
+                    progress = int(5 + (10 * (i / len(dirs_to_replace))))
+                    self.update_status(f"Replacing {name} folder...", progress)
+                    if self.prepare_dir_replacement(name):
+                        dir_backups_made.append(name)
 
                 # Same idea for this updater's own exe: rename the running
                 # file so the new one can be written under the real name.
@@ -291,10 +320,10 @@ class UpdaterFrame(wx.Frame):
                     try:
                         zip_ref.extract(file, self.extract_path)
                     except PermissionError:
-                        # Files inside lib, and the new updater exe, must be
-                        # extracted, so a failure there aborts (and rolls
-                        # back) the update.
-                        if self.is_lib_entry(file) or self.is_self_entry(file):
+                        # Files inside the replaced folders, and the new
+                        # updater exe, must be extracted, so a failure
+                        # there aborts (and rolls back) the update.
+                        if self.is_replaced_entry(file) or self.is_self_entry(file):
                             raise
                         # Some other file (e.g. locked by antivirus or by
                         # VDHMediaCenter.exe still running) - don't abort
@@ -309,11 +338,12 @@ class UpdaterFrame(wx.Frame):
                 self_backup_made = False
                 self_old_pending = True
 
-            # The old lib folder is no longer needed.
-            if lib_backup_made:
-                self.update_status("Cleaning up old lib folder...", 82)
-                self.discard_lib_backup()
-                lib_backup_made = False
+            # The old folders (<name>.old) are no longer needed.
+            if dir_backups_made:
+                self.update_status("Cleaning up old folders...", 82)
+                for name in dir_backups_made:
+                    self.discard_dir_backup(name)
+                dir_backups_made = []
 
             self.update_status("Removing zip archive...", 85)
             if os.path.exists(self.zip_path):
@@ -334,9 +364,9 @@ class UpdaterFrame(wx.Frame):
             wx.CallAfter(self.finish_and_exit)
 
         except Exception as e:
-            if lib_backup_made:
-                self.update_status("Restoring previous lib folder...", 0)
-                self.restore_lib_backup()
+            for name in dir_backups_made:
+                self.update_status(f"Restoring previous {name} folder...", 0)
+                self.restore_dir_backup(name)
             if self_backup_made:
                 self.update_status("Restoring previous updater...", 0)
                 self.restore_self_backup()

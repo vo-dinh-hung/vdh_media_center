@@ -1,4 +1,3 @@
-;#RequireAdmin
 #AutoIt3Wrapper_Res_HiDPI=Y
 #include <GUIConstants.au3>
 #include <ColorConstants.au3>
@@ -15,18 +14,13 @@
 #include <WinAPI.au3>
 #include <WinAPISys.au3>
 
-; --- DIRECT LIBVLC WRAPPER (NO ACCESSIBILITY / NO PERCENTAGE) ---
-; Mutex "chi cho 1 ban chay" - luu lai handle de _Quit_App co the NHA NGAY khi bat dau thoat,
-; nhờ đó người dùng bấm Enter chạy lại ngay thì bản mới không bị chặn bởi bản cũ đang "đóng nốt".
 Global $g_hSingletonMutex = 0
 
-; Mac dinh van cho toi da 3 giay neu ban cu dang trong luc thoat (phong truong hop dua nhau),
-; /restart thi cho lau hon (5 giay).
 Local $iWaitMax = 30
 If $CmdLine[0] > 0 Then
     For $i = 1 To $CmdLine[0]
         If $CmdLine[$i] = "/restart" Then
-            $iWaitMax = 50 ; Wait up to 5 seconds for old instance to exit
+            $iWaitMax = 50
             ExitLoop
         EndIf
     Next
@@ -47,8 +41,8 @@ WEnd
 Global $hVLC_Dll = -1, $oVLC_Inst = 0, $oVLC_Player = 0
 Global $g_sAudioDeviceID = ""
 Global $sVLC_Path = ""
-Global $g_iEqPreset = -1, $g_bNormalizeVolume = False ; Player tab: equalizer preset (-1 = off) and volume normalization
-Global $g_iStereoMode = 0 ; Player tab: audio channel mode, 0 = Stereo, 1 = Reverse stereo, 2 = Left ear only, 3 = Right ear only, 4 = Mono
+Global $g_iEqPreset = -1, $g_bNormalizeVolume = False
+Global $g_iStereoMode = 0
 
 Func _VLC_Cleanup()
     If $oVLC_Player <> 0 Then
@@ -130,8 +124,6 @@ Func _VLC_Direct_Init()
     Return True
 EndFunc
 
-; Recreate the libvlc instance so that a new audio output device (Settings > Player) is used at once by the Player AND the
-; Radio (they share one instance). libvlc.dll stays loaded: unloading it while VLC still has worker threads is unsafe.
 Func _VLC_Reinit()
     If $hVLC_Dll = -1 Then Return _VLC_Direct_Init()
     _VLC_Direct_Stop()
@@ -181,7 +173,7 @@ Func _VLC_Direct_GetRate()
     EndIf
 EndFunc
 
-Func _VLC_Direct_Play($sUrl, $bAudioOnly = False)
+Func _VLC_Direct_Play($sUrl, $bAudioOnly = False, $fStartSec = 0)
     If Not _VLC_Direct_Init() Then Return
 
     Local $iState = _VLC_Direct_GetState()
@@ -189,25 +181,29 @@ Func _VLC_Direct_Play($sUrl, $bAudioOnly = False)
         DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_stop", "ptr", $oVLC_Player)
     EndIf
 
-    ; $sUrl có thể gồm 2 dòng: dòng 1 = link video, dòng 2 = link audio riêng (YouTube DASH) -> ghép bằng input-slave
     Local $aUrlParts = StringSplit(StringStripWS(StringReplace($sUrl, @CR, ""), 3), @LF, 2)
     Local $aRet = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_media_new_location", "ptr", $oVLC_Inst, "str", $aUrlParts[0])
     Local $pMedia = $aRet[0]
     If Not $pMedia Then Return
+    ; VisionOS links: a smaller network buffer so playback resumes sooner after a seek.
+    If StringInStr($aUrlParts[0], "c=VISIONOS") Then DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_add_option", "ptr", $pMedia, "str", ":network-caching=600")
+    $g_iSeekTarget = -1
+    $g_bSeekPending = False
+    $g_bSeekLocal = (StringLeft($aUrlParts[0], 5) = "file:")
+    If Not $g_bSeekLocal Then _SeekCache_Start($aUrlParts)
+    If $fStartSec > 0 Then DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_add_option", "ptr", $pMedia, "str", ":start-time=" & StringFormat("%.3f", $fStartSec))
+    ; Audio-only YouTube stream: fast seek. Not used for video, where it would snap to key frames.
+    If UBound($aUrlParts) = 1 And StringInStr($aUrlParts[0], "mime=audio") Then DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_add_option", "ptr", $pMedia, "str", ":input-fast-seek")
     If UBound($aUrlParts) > 1 Then
         If StringStripWS($aUrlParts[1], 3) <> "" Then DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_add_option", "ptr", $pMedia, "str", ":input-slave=" & StringStripWS($aUrlParts[1], 3))
     EndIf
 
-    ; Volume normalization (Settings > Player): VLC's "normvol" audio filter, applied from this track on
-    ; Version 3.2: voice enhancement adds the "compressor" filter (Settings > Player > Voice enhancement)
     Local $sAFilter = ""
     If $g_iVoiceMode > 0 Then $sAFilter = "compressor"
     If $g_bNormalizeVolume Then $sAFilter &= ($sAFilter = "" ? "" : ":") & "normvol"
     If $sAFilter <> "" Then DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_add_option", "ptr", $pMedia, "str", ":audio-filter=" & $sAFilter)
     _Voice_AddMediaOptions($pMedia)
 
-    ; Audio-only (Radio): never let libvlc open its own video window ("VLC (Direct3D11 output)"), it steals the keyboard focus.
-    ; Also drop the stale window handle left over from the Player tab.
     If $bAudioOnly Then
         DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_add_option", "ptr", $pMedia, "str", ":no-video")
         DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_set_hwnd", "ptr", $oVLC_Player, "hwnd", 0)
@@ -241,9 +237,200 @@ Func _VLC_Direct_GetTime()
     Return $aRet[0]
 EndFunc
 
+; Current position, counting seeks that VLC has not finished yet. It keeps returning the requested
+; position until VLC really gets there (8 seconds at most), so the position never jumps back.
+Func _VLC_Direct_GetSeekBase()
+    Local $iNow = _VLC_Direct_GetTime()
+    If $g_iSeekTarget < 0 Then Return $iNow
+    If $g_bSeekPending Then Return $g_iSeekTarget
+    ; While paused VLC may not update its time, so keep the requested position and do not time out.
+    If _VLC_Direct_GetState() = 4 Then
+        $g_hSeekTimer = TimerInit()
+        Return $g_iSeekTarget
+    EndIf
+    Local $iWait = TimerDiff($g_hSeekTimer)
+    If $iWait < 400 Then Return $g_iSeekTarget
+    If $iWait < 8000 Then
+        Local $fPlayed = $iWait * _VLC_Direct_GetRate()
+        ; Not there yet while the time is still nearer to where playback would be without the seek.
+        If $iNow < $g_iSeekTarget - 1500 Or $iNow > $g_iSeekTarget + $fPlayed + 1500 Or Abs($iNow - $g_iSeekTarget) > Abs($iNow - $g_iSeekFrom - $fPlayed) Then Return $g_iSeekTarget
+    EndIf
+    $g_iSeekTarget = -1
+    Return $iNow
+EndFunc
+
+; A tap moves one step and loads at once. A held key repeats at most once every 200 ms with the same
+; step (no speed-up), and the new position is loaded when the key is released (_Seek_Flush).
+Func _Seek_Key($iDir, $fStep)
+    ; Ignore seek keys until the stream is really open, otherwise the position is computed from nothing.
+    Local $iState = _VLC_Direct_GetState()
+    If $iState <> 2 And $iState <> 3 And $iState <> 4 Then Return
+    Local $bHeld = ($g_iSeekVK <> 0 And $iDir = $g_iSeekDir And _Seek_IsDown($g_iSeekVK))
+    If $bHeld Then
+        ; Windows repeats a held key about 30 times a second: ignore the extra repeats.
+        If TimerDiff($g_hSeekKeyTimer) < 200 Then Return
+        $g_iSeekRun += 1
+    Else
+        $g_iSeekRun = 0
+        $g_iSeekVK = _Seek_HeldKey()
+    EndIf
+    $g_iSeekDir = $iDir
+    $g_hSeekKeyTimer = TimerInit()
+
+    Local $fLen = _VLC_Direct_GetLength() / 1000
+    Local $fTarget = _VLC_Direct_GetSeekBase() / 1000 + $iDir * $fStep
+    ; A held key stops just before the end, so it does not skip to the next item by accident.
+    Local $fEnd = ($g_iSeekRun > 0) ? $fLen - 3 : $fLen
+    If $iDir > 0 And $fLen > 0 And $fTarget > $fEnd Then $fTarget = $fEnd
+    If $fTarget < 0 Then $fTarget = 0
+
+    $g_iSeekTarget = Int($fTarget * 1000)
+    $g_bSeekPending = True
+    ; Taps in very quick succession are grouped (one load per 300 ms) so buffering is not restarted each time.
+    If $g_iSeekRun = 0 And TimerDiff($g_hSeekLoadTimer) >= 300 Then _Seek_Load()
+    _UpdatePlayerTimeLabel()
+    If $g_iSeekRun = 0 Or TimerDiff($g_hSeekSayTimer) >= 400 Then _Seek_Announce($fTarget, True)
+EndFunc
+
+; Called on every pass of the player loop: notices key release and loads a position still waiting.
+Func _Seek_Flush()
+    If $g_iSeekVK <> 0 Then
+        If _Seek_IsDown($g_iSeekVK) Then
+            ; Follow a held key so the sound moves with it: often for local files, less often online.
+            If $g_bSeekPending And TimerDiff($g_hSeekLoadTimer) >= ($g_bSeekLocal ? 250 : 1200) Then _Seek_Load()
+            Return
+        EndIf
+        $g_iSeekVK = 0
+    EndIf
+    If Not $g_bSeekPending Then Return
+    If $g_iSeekRun = 0 And TimerDiff($g_hSeekLoadTimer) < 300 Then Return
+    _Seek_Load()
+    If $g_iSeekRun > 0 Then _Seek_Announce($g_iSeekTarget / 1000, True)
+EndFunc
+
+Func _Seek_Load()
+    $g_hSeekLoadTimer = TimerInit()
+    _VLC_Direct_SetTime($g_iSeekTarget)
+EndFunc
+
+Func _Seek_IsDown($iVK)
+    Local $aRet = DllCall("user32.dll", "short", "GetAsyncKeyState", "int", $iVK)
+    If @error Then Return False
+    Return BitAND($aRet[0], 0x8000) <> 0
+EndFunc
+
+; The key that triggered the seek (shortcuts can be remapped). Modifier and lock keys are skipped.
+Func _Seek_HeldKey()
+    If _Seek_IsDown(0x25) Then Return 0x25
+    If _Seek_IsDown(0x27) Then Return 0x27
+    For $iVK = 0x20 To 0xDF
+        Switch $iVK
+            Case 0x5B, 0x5C, 0x90, 0x91, 0xA0 To 0xA5
+                ContinueLoop
+        EndSwitch
+        If _Seek_IsDown($iVK) Then Return $iVK
+    Next
+    Return 0
+EndFunc
+
+Func _Seek_Announce($fSec, $bReplace)
+    $g_hSeekSayTimer = TimerInit()
+    ; While a key is held, drop the older announcement so speech does not fall behind.
+    If $bReplace And $g_iAnnouncementMode <> 0 And $g_hNVDADll <> -1 Then DllCall($g_hNVDADll, "int", "nvdaController_cancelSpeech")
+    Local $fLen = _VLC_Direct_GetLength() / 1000
+    If $g_iAnnouncementMode == 1 And $fLen > 0 Then
+        _ReportStatus(Int(($fSec / $fLen) * 100) & "%")
+    Else
+        _ReportStatus(_FormatTime($fSec))
+    EndIf
+EndFunc
+
 Func _VLC_Direct_SetTime($iMS)
     If Not $oVLC_Player Then Return
+    $iMS = Int($iMS)
+    If $iMS < 0 Then $iMS = 0
+    If _SeekCache_Switch($iMS) Then Return
+    $g_iSeekFrom = _VLC_Direct_GetTime()
+    $g_bSeekPending = False
+    $g_iSeekTarget = $iMS
+    $g_hSeekTimer = TimerInit()
     DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_set_time", "ptr", $oVLC_Player, "int64", $iMS)
+EndFunc
+
+Func _SeekCache_Start($aParts)
+    Local $sUrl = $aParts[0]
+    If $sUrl == $g_sSeekCacheUrl Then Return
+    _SeekCache_Clear()
+    If UBound($aParts) <> 1 Then Return
+    If Not StringInStr($sUrl, "googlevideo.com") Or Not StringInStr($sUrl, "mime=audio") Then Return
+    If StringInStr($sUrl, "live=1") Or StringInStr($sUrl, "yt_live") Then Return
+    Local $aSize = StringRegExp($sUrl, "[?&]clen=(\d+)", 1)
+    If Not @error Then
+        If Number($aSize[0]) > 300 * 1024 * 1024 Then Return
+    EndIf
+    Local $sDir = @ScriptDir & "\cache"
+    DirCreate($sDir)
+    FileDelete($sDir & "\seek_*")
+    Local $sExt = StringInStr($sUrl, "audio%2Fwebm") ? ".webm" : ".m4a"
+    $g_sSeekCacheFile = $sDir & "\seek_" & @AutoItPID & "_" & @MSEC & Random(1000, 9999, 1) & $sExt
+    $g_sSeekCacheUrl = $sUrl
+    Local $sCmd = $YT_DLP_EXE & ' --ignore-config --quiet --no-warnings --no-check-certificate --no-mtime --fixup never --socket-timeout 10 --http-chunk-size 10M -o "' & $g_sSeekCacheFile & '" -- "' & $sUrl & '"'
+    $g_iSeekCachePid = Run($sCmd, @ScriptDir, @SW_HIDE)
+    If @error Then $g_iSeekCachePid = 0
+EndFunc
+
+Func _SeekCache_Ready()
+    If $g_sSeekCacheFile = "" Then Return False
+    If $g_iSeekCachePid <> 0 Then
+        If ProcessExists($g_iSeekCachePid) Then Return False
+        $g_iSeekCachePid = 0
+    EndIf
+    Return FileExists($g_sSeekCacheFile) = 1
+EndFunc
+
+Func _SeekCache_Switch($iMS)
+    If $g_bSeekLocal Or Not _SeekCache_Ready() Then Return False
+    Local $iState = _VLC_Direct_GetState()
+    If $iState <> 2 And $iState <> 3 Then Return False
+    Local $sOnline = $g_sSeekCacheUrl
+    Local $fRate = _VLC_Direct_GetRate()
+    _VLC_Direct_Play(_PathToFileURI($g_sSeekCacheFile), True, $iMS / 1000)
+    Local $hWait = TimerInit()
+    While TimerDiff($hWait) < 1500
+        $iState = _VLC_Direct_GetState()
+        If $iState = 3 Or $iState >= 5 Then ExitLoop
+        Sleep(10)
+    WEnd
+    If $iState >= 5 Then
+        _AppLog("WARN", "Seek cache could not be played, staying online")
+        _VLC_Direct_Stop()
+        _VLC_Direct_Play($sOnline, True, $iMS / 1000)
+        FileDelete($g_sSeekCacheFile)
+        $g_sSeekCacheFile = ""
+    EndIf
+    _VLC_Direct_SetVolume($g_iAppVolume)
+    _VLC_Direct_SetRate($fRate)
+    $g_iSeekFrom = 0
+    $g_iSeekTarget = $iMS
+    $g_bSeekPending = False
+    $g_hSeekTimer = TimerInit()
+    Return True
+EndFunc
+
+Func _SeekCache_Exit()
+    _VLC_Direct_Stop()
+    _SeekCache_Clear()
+EndFunc
+
+Func _SeekCache_Clear()
+    If $g_iSeekCachePid <> 0 And ProcessExists($g_iSeekCachePid) Then RunWait(@ComSpec & " /c taskkill /F /T /PID " & $g_iSeekCachePid, "", @SW_HIDE)
+    $g_iSeekCachePid = 0
+    If $g_sSeekCacheFile <> "" Then
+        FileDelete($g_sSeekCacheFile)
+        FileDelete($g_sSeekCacheFile & ".*")
+    EndIf
+    $g_sSeekCacheFile = ""
+    $g_sSeekCacheUrl = ""
 EndFunc
 
 Func _VLC_Direct_GetLength()
@@ -252,9 +439,6 @@ Func _VLC_Direct_GetLength()
     Return $aRet[0]
 EndFunc
 
-; Chuyển % âm lượng hiển thị trên UI (0-100, tuyến tính) sang % gain thực gửi cho VLC,
-; theo đường cong căn bậc ba giống Luna Player: rất thoải ở phần trên của thang,
-; chỉ giảm rõ ở nửa dưới, và chỉ chạm 0 khi UI = 0 (không có "vách đá" giữa chừng).
 Func _VolumeUIToVLC($iUIVol)
     If $iUIVol <= 0 Then Return 0
     Return Round(100 * ($iUIVol / 100) ^ (1 / 3))
@@ -265,8 +449,7 @@ Func _VLC_Direct_SetVolume($iVol)
     DllCall($hVLC_Dll, "int:cdecl", "libvlc_audio_set_volume", "ptr", $oVLC_Player, "int", _VolumeUIToVLC($iVol))
 EndFunc
 
-; Mỗi lần nhấn Volume Up/Down đổi 5% (trên thang UI) ngay lập tức.
-Func _StepAppVolume($iDirection) ; $iDirection: 1 = tăng, -1 = giảm
+Func _StepAppVolume($iDirection)
     $g_iAppVolume += $iDirection * 5
     If $g_iAppVolume > 100 Then $g_iAppVolume = 100
     If $g_iAppVolume < 0 Then $g_iAppVolume = 0
@@ -274,21 +457,11 @@ Func _StepAppVolume($iDirection) ; $iDirection: 1 = tăng, -1 = giảm
     _ReportStatus(_TF("Volume: {1}%", $g_iAppVolume), True)
 EndFunc
 
-; ======================================================================
-; AUDIO PAN: Ctrl+Left / Ctrl+Right  (chi tac dong len am thanh cua CHINH app nay)
-; libvlc 3.x khong co API pan/balance. Cach lam o day: Windows gom am thanh moi tien trinh thanh cac "audio session";
-; moi session co IChannelAudioVolume (am luong rieng tung kenh Trai/Phai, 0.0 - 1.0, chi co the HA, khong the TANG).
-; Ta tim session cua chinh tien trinh nay (luong phat cua VLC), tao mot IAudioClient phu "gia nhap" dung session do
-; (cung GUID, cung thiet bi) de lay IChannelAudioVolume, roi dat muc kenh Trai/Phai.
-; => NVDA, app khac, va am thanh he thong KHONG bi anh huong. Khong dong vao balance cua Windows.
-; ======================================================================
-
 Func _PanLog($sText)
     If Not $g_bPanDebug Then Return
-    FileWriteLine($SETTINGS_DIR & "\pan_debug.log", @YEAR & "-" & @MON & "-" & @MDAY & " " & @HOUR & ":" & @MIN & ":" & @SEC & " " & $sText)
+    FileWriteLine($LOG_DIR & "\pan_debug.log", @YEAR & "-" & @MON & "-" & @MDAY & " " & @HOUR & ":" & @MIN & ":" & @SEC & " " & $sText)
 EndFunc
 
-; Dia chi ham thu $iIndex trong vtable cua mot COM interface
 Func _PanCOM_Fn($pObj, $iIndex)
     Local $iPtr = @AutoItX64 ? 8 : 4
     Local $pVtbl = DllStructGetData(DllStructCreate("ptr", $pObj), 1)
@@ -306,10 +479,9 @@ Func _PanGUID($sGuid)
     Return $tGuid
 EndFunc
 
-; Thiet bi phat ma VLC dang dung ($g_sAudioDeviceID, hoac thiet bi mac dinh). Tra ve IMMDevice* hoac 0.
 Func _Pan_OpenDevice($sDevID)
-    Local $tCLSID = _PanGUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}") ; MMDeviceEnumerator
-    Local $tIIDEnum = _PanGUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}") ; IMMDeviceEnumerator
+    Local $tCLSID = _PanGUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+    Local $tIIDEnum = _PanGUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
     Local $pEnum = 0, $pDev = 0
     Local $aR = DllCall("ole32.dll", "long", "CoCreateInstance", "ptr", DllStructGetPtr($tCLSID), "ptr", 0, "dword", 23, _
             "ptr", DllStructGetPtr($tIIDEnum), "ptr*", 0)
@@ -317,7 +489,6 @@ Func _Pan_OpenDevice($sDevID)
     If $aR[0] <> 0 Then Return 0
     $pEnum = $aR[5]
 
-    ; IMMDeviceEnumerator: 4 = GetDefaultAudioEndpoint(flow, role, **dev), 5 = GetDevice(id, **dev)
     If $sDevID <> "" Then
         $aR = DllCallAddress("long", _PanCOM_Fn($pEnum, 5), "ptr", $pEnum, "wstr", $sDevID, "ptr*", 0)
         If Not @error Then
@@ -325,7 +496,7 @@ Func _Pan_OpenDevice($sDevID)
         EndIf
     EndIf
     If Not $pDev Then
-        $aR = DllCallAddress("long", _PanCOM_Fn($pEnum, 4), "ptr", $pEnum, "dword", 0, "dword", 0, "ptr*", 0) ; eRender, eConsole
+        $aR = DllCallAddress("long", _PanCOM_Fn($pEnum, 4), "ptr", $pEnum, "dword", 0, "dword", 0, "ptr*", 0)
         If Not @error Then
             If $aR[0] = 0 Then $pDev = $aR[4]
         EndIf
@@ -334,7 +505,6 @@ Func _Pan_OpenDevice($sDevID)
     Return $pDev
 EndFunc
 
-; IMMDevice::Activate (vtable 3)
 Func _PanActivate($pDev, $sIID)
     Local $tIID = _PanGUID($sIID)
     Local $aR = DllCallAddress("long", _PanCOM_Fn($pDev, 3), "ptr", $pDev, "ptr", DllStructGetPtr($tIID), "dword", 23, "ptr", 0, "ptr*", 0)
@@ -346,17 +516,14 @@ Func _PanActivate($pDev, $sIID)
     Return $aR[5]
 EndFunc
 
-; Liet ke GUID cac audio session cua CHINH tien trinh nay tren thiet bi (bo qua session da het han).
 Func _Pan_MySessionGuids($pMgr)
     Local $aOut[0]
-    Local $tIID2 = _PanGUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}") ; IAudioSessionControl2
+    Local $tIID2 = _PanGUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
     Local $aR, $pSE = 0, $iCount = 0, $pCtl = 0, $pCtl2 = 0, $iPid = 0, $iState = 0, $pStr = 0, $sInst = "", $aM, $sGuid
-    ; IAudioSessionManager2: 5 = GetSessionEnumerator
     $aR = DllCallAddress("long", _PanCOM_Fn($pMgr, 5), "ptr", $pMgr, "ptr*", 0)
     If @error Then Return $aOut
     If $aR[0] <> 0 Then Return $aOut
     $pSE = $aR[2]
-    ; IAudioSessionEnumerator: 3 = GetCount, 4 = GetSession
     $aR = DllCallAddress("long", _PanCOM_Fn($pSE, 3), "ptr", $pSE, "int*", 0)
     If Not @error Then
         If $aR[0] = 0 Then $iCount = $aR[2]
@@ -368,7 +535,7 @@ Func _Pan_MySessionGuids($pMgr)
         If @error Then ContinueLoop
         If $aR[0] <> 0 Then ContinueLoop
         $pCtl = $aR[3]
-        $aR = DllCallAddress("long", _PanCOM_Fn($pCtl, 0), "ptr", $pCtl, "ptr", DllStructGetPtr($tIID2), "ptr*", 0) ; QueryInterface
+        $aR = DllCallAddress("long", _PanCOM_Fn($pCtl, 0), "ptr", $pCtl, "ptr", DllStructGetPtr($tIID2), "ptr*", 0)
         If Not @error Then
             If $aR[0] = 0 Then $pCtl2 = $aR[3]
         EndIf
@@ -376,16 +543,16 @@ Func _Pan_MySessionGuids($pMgr)
             $iPid = 0
             $iState = 0
             $sInst = ""
-            $aR = DllCallAddress("long", _PanCOM_Fn($pCtl2, 14), "ptr", $pCtl2, "dword*", 0) ; GetProcessId
+            $aR = DllCallAddress("long", _PanCOM_Fn($pCtl2, 14), "ptr", $pCtl2, "dword*", 0)
             If Not @error Then
                 If $aR[0] = 0 Then $iPid = $aR[2]
             EndIf
-            $aR = DllCallAddress("long", _PanCOM_Fn($pCtl2, 3), "ptr", $pCtl2, "int*", 0) ; GetState (2 = expired)
+            $aR = DllCallAddress("long", _PanCOM_Fn($pCtl2, 3), "ptr", $pCtl2, "int*", 0)
             If Not @error Then
                 If $aR[0] = 0 Then $iState = $aR[2]
             EndIf
             If $iPid = @AutoItPID And $iState <> 2 Then
-                $aR = DllCallAddress("long", _PanCOM_Fn($pCtl2, 13), "ptr", $pCtl2, "ptr*", 0) ; GetSessionInstanceIdentifier
+                $aR = DllCallAddress("long", _PanCOM_Fn($pCtl2, 13), "ptr", $pCtl2, "ptr*", 0)
                 If Not @error Then
                     If $aR[0] = 0 And $aR[2] Then
                         $pStr = $aR[2]
@@ -394,7 +561,6 @@ Func _Pan_MySessionGuids($pMgr)
                         DllCall("ole32.dll", "none", "CoTaskMemFree", "ptr", $pStr)
                     EndIf
                 EndIf
-                ; dang ...%b{GUID-cua-session}|...
                 $sGuid = "{00000000-0000-0000-0000-000000000000}"
                 $aM = StringRegExp($sInst, "%b(\{[0-9A-Fa-f\-]{36}\})", 1)
                 If Not @error Then $sGuid = $aM[0]
@@ -420,19 +586,17 @@ EndFunc
 Func _Pan_SetSessChan($pChanVol, $iCh, $fLevel)
     If $fLevel < 0 Then $fLevel = 0
     If $fLevel > 1 Then $fLevel = 1
-    ; IChannelAudioVolume: 4 = SetChannelVolume(ch, level, ctx)
     Local $aR = DllCallAddress("long", _PanCOM_Fn($pChanVol, 4), "ptr", $pChanVol, "uint", $iCh, "float", $fLevel, "ptr", 0)
     If @error Then Return False
     Return ($aR[0] = 0)
 EndFunc
 
-; Gia nhap session $sGuid bang mot IAudioClient phu (khong Start) de lay IChannelAudioVolume cua session do.
 Func _Pan_AddSession($pDev, $sGuid)
-    Local $pCl = _PanActivate($pDev, "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}") ; IAudioClient
+    Local $pCl = _PanActivate($pDev, "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}")
     If Not $pCl Then Return False
     Local $tGuid = _PanGUID($sGuid)
     Local $pFmt = 0, $pCV = 0, $iHR = -1, $iCh = 0
-    Local $aR = DllCallAddress("long", _PanCOM_Fn($pCl, 8), "ptr", $pCl, "ptr*", 0) ; GetMixFormat
+    Local $aR = DllCallAddress("long", _PanCOM_Fn($pCl, 8), "ptr", $pCl, "ptr*", 0)
     If Not @error Then
         If $aR[0] = 0 Then $pFmt = $aR[2]
     EndIf
@@ -440,7 +604,6 @@ Func _Pan_AddSession($pDev, $sGuid)
         _PanCOM_Release($pCl)
         Return False
     EndIf
-    ; Initialize(SHARED, NOPERSIST, 1s, 0, fmt, sessionGuid)
     $aR = DllCallAddress("long", _PanCOM_Fn($pCl, 3), "ptr", $pCl, "dword", 0, "dword", 0x00080000, "int64", 10000000, "int64", 0, _
             "ptr", $pFmt, "ptr", DllStructGetPtr($tGuid))
     If Not @error Then $iHR = $aR[0]
@@ -451,13 +614,13 @@ Func _Pan_AddSession($pDev, $sGuid)
         Return False
     EndIf
 
-    Local $tIIDCV = _PanGUID("{1C158861-B533-4B30-B1CF-E853E51C59B8}") ; IChannelAudioVolume
-    $aR = DllCallAddress("long", _PanCOM_Fn($pCl, 14), "ptr", $pCl, "ptr", DllStructGetPtr($tIIDCV), "ptr*", 0) ; GetService
+    Local $tIIDCV = _PanGUID("{1C158861-B533-4B30-B1CF-E853E51C59B8}")
+    $aR = DllCallAddress("long", _PanCOM_Fn($pCl, 14), "ptr", $pCl, "ptr", DllStructGetPtr($tIIDCV), "ptr*", 0)
     If Not @error Then
         If $aR[0] = 0 Then $pCV = $aR[3]
     EndIf
     If $pCV Then
-        $aR = DllCallAddress("long", _PanCOM_Fn($pCV, 3), "ptr", $pCV, "uint*", 0) ; GetChannelCount
+        $aR = DllCallAddress("long", _PanCOM_Fn($pCV, 3), "ptr", $pCV, "uint*", 0)
         If Not @error Then
             If $aR[0] = 0 Then $iCh = $aR[2]
         EndIf
@@ -477,7 +640,6 @@ Func _Pan_AddSession($pDev, $sGuid)
     Return True
 EndFunc
 
-; Tra kenh ve 1.0 va giai phong session thu $iIdx (dich cac muc phia sau len)
 Func _Pan_DropSession($iIdx)
     Local $pCV = $g_aPanSess[$iIdx][1], $pCl = $g_aPanSess[$iIdx][0]
     _Pan_SetSessChan($pCV, 0, 1.0)
@@ -492,23 +654,20 @@ Func _Pan_DropSession($iIdx)
     $g_iPanSess -= 1
 EndFunc
 
-; Dat muc kenh Trai/Phai theo $g_iPanStep cho moi session dang giu. Pan trai -> ha kenh Phai; pan phai -> ha kenh Trai.
 Func _Pan_ApplyLevels()
     Local $fPan = $g_iPanStep * $PAN_INCREMENT
     If $g_bAutoPan Then $fPan = $g_fAutoPanPos
     Local $fL = 1.0, $fR = 1.0
     If $fPan < 0 Then $fR = 1.0 + $fPan
     If $fPan > 0 Then $fL = 1.0 - $fPan
-    If $g_iStereoMode = 2 Then $fR = 0.0 ; left ear only: left channel stays, right ear is silent
-    If $g_iStereoMode = 3 Then $fL = 0.0 ; right ear only: right channel stays, left ear is silent
+    If $g_iStereoMode = 2 Then $fR = 0.0
+    If $g_iStereoMode = 3 Then $fL = 0.0
     For $i = 0 To $g_iPanSess - 1
         _Pan_SetSessChan($g_aPanSess[$i][1], 0, $fL)
         _Pan_SetSessChan($g_aPanSess[$i][1], 1, $fR)
     Next
 EndFunc
 
-; Tim session cua VLC (xuat hien khi nhac bat dau phat, co the doi sang session moi khi VLC mo lai bo phat) va gan pan vao.
-; $bForce: bo qua gioi han 1 lan/giay va ap lai muc cho moi session.
 Func _Pan_Sync($bForce = False)
     If $g_iPanStep = 0 And $g_iPanSess = 0 And Not _StereoModeUsesSession() And Not $g_bAutoPan Then Return
     If Not $bForce And TimerDiff($g_hPanSyncTimer) < 1000 Then Return
@@ -519,13 +678,11 @@ Func _Pan_Sync($bForce = False)
         _PanLog("no output device")
         Return
     EndIf
-    Local $pMgr = _PanActivate($pDev, "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}") ; IAudioSessionManager2
+    Local $pMgr = _PanActivate($pDev, "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
     Local $aGuids[0]
     If $pMgr Then $aGuids = _Pan_MySessionGuids($pMgr)
     _PanCOM_Release($pMgr)
 
-    ; Session GUID 0 la session mac dinh (am bao cua app, PlaySound...). Neu VLC co session rieng thi chi pan session do;
-    ; chi dung session mac dinh khi khong co session nao khac va nhac dang phat (truong hop VLC dung chung session mac dinh).
     Local $sZero = "{00000000-0000-0000-0000-000000000000}"
     Local $bPlaying = (_VLC_Direct_GetState() = 3)
     Local $bNonZero = False
@@ -542,7 +699,6 @@ Func _Pan_Sync($bForce = False)
     If $bAdded Or $bForce Then _Pan_ApplyLevels()
 EndFunc
 
-; Tra am thanh ve binh thuong va giai phong moi thu. An toan khi goi nhieu lan.
 Func _Pan_Reset()
     While $g_iPanSess > 0
         _Pan_DropSession($g_iPanSess - 1)
@@ -554,14 +710,11 @@ Func _Pan_Reset()
 EndFunc
 
 Func _PanStatusText()
-    ; Doc chu "Pan" truoc phan tram: "Pan 0%", "Pan -5%" (trai), "Pan 5%" (phai)
     Local $iPct = Round($g_iPanStep * $PAN_INCREMENT * 100)
     Return _TF("Pan {1}%", $iPct)
 EndFunc
 
-; $iDirection: -1 = nhich sang trai, 1 = nhich sang phai (moi lan 0.05, ket o -1.0 / 1.0)
 Func _StepPan($iDirection)
-    ; Auto pan dang bat (Settings > Player): am thanh tu troi, Ctrl+Left / Ctrl+Right khong lam gi
     If $g_bAutoPan Then Return
     Local $iNew = $g_iPanStep + $iDirection
     If $iNew > $PAN_MAX_STEPS Then $iNew = $PAN_MAX_STEPS
@@ -571,7 +724,6 @@ Func _StepPan($iDirection)
         $g_fPan = Round($iNew * $PAN_INCREMENT, 2)
         _Pan_Sync(True)
     EndIf
-    ; Nhac dang phat ma khong gan duoc vao luong cua VLC -> bao thay vi im lang
     If $g_iPanStep <> 0 And $g_iPanSess = 0 And _VLC_Direct_GetState() = 3 Then
         _ReportStatus(_T("Pan could not be applied to the music"))
     Else
@@ -579,15 +731,13 @@ Func _StepPan($iDirection)
     EndIf
 EndFunc
 
-; Auto pan: moi ~50ms (chi khi nhac dang phat) dich vi tri pan theo hinh sin giua -1.0 (trai) va 1.0 (phai).
-; Goi trong vong lap cua trinh phat. $iState = trang thai VLC (3 = dang phat).
 Func _AutoPan_Tick($iState)
     If Not $g_bAutoPan Then Return
     If $g_hAutoPanTimer = 0 Then $g_hAutoPanTimer = TimerInit()
     Local $fDiff = TimerDiff($g_hAutoPanTimer)
     If $fDiff < 50 Then Return
     $g_hAutoPanTimer = TimerInit()
-    If $iState <> 3 Then Return ; tam dung / dung -> giu nguyen vi tri, khong troi
+    If $iState <> 3 Then Return
     $g_fAutoPanPhase += $fDiff / ($g_iAutoPanPeriod * 1000)
     If $g_fAutoPanPhase >= 1.0 Then $g_fAutoPanPhase -= Floor($g_fAutoPanPhase)
     Local $fNew = Round(Sin(6.28318530718 * $g_fAutoPanPhase), 3)
@@ -596,7 +746,6 @@ Func _AutoPan_Tick($iState)
     If $g_iPanSess > 0 Then _Pan_ApplyLevels()
 EndFunc
 
-; Names of the equalizer presets built into libvlc (read from libvlc itself, with a fixed fallback list)
 Func _EQ_PresetNames()
     Local $sFallback = "Flat|Classical|Club|Dance|Full bass|Full bass and treble|Full treble|Headphones|Large Hall|Live|Party|Pop|Reggae|Rock|Ska|Soft|Soft rock|Techno"
     If $hVLC_Dll = -1 Then Return $sFallback
@@ -611,7 +760,6 @@ Func _EQ_PresetNames()
     Return StringTrimRight($sNames, 1)
 EndFunc
 
-; Applies the equalizer preset chosen in Settings > Player (or switches the equalizer off)
 Func _VLC_ApplyEqualizer()
     If Not $oVLC_Player Then Return
     Local $pEq = 0
@@ -640,10 +788,6 @@ Func _VLC_ApplyEqualizer()
     If $pEq Then DllCall($hVLC_Dll, "none:cdecl", "libvlc_audio_equalizer_release", "ptr", $pEq)
 EndFunc
 
-; Applies the audio channel mode chosen in Settings > Player. libvlc "stereo-mode" values:
-; 1 = Stereo, 2 = Reverse stereo, 7 = Mono
-; "Left ear only" / "Right ear only" (modes 2, 3) keep VLC on plain stereo (1) and silence the other side
-; through the per-channel volume of the app's audio session (see _Pan_ApplyLevels)
 Func _VLC_StereoModeValue()
     Local $aMap[5] = [1, 2, 1, 1, 7]
     Local $iMode = $g_iStereoMode
@@ -651,12 +795,10 @@ Func _VLC_StereoModeValue()
     Return $aMap[$iMode]
 EndFunc
 
-; True when the chosen audio channel mode needs the audio-session channel volumes (left ear only / right ear only)
 Func _StereoModeUsesSession()
     Return ($g_iStereoMode = 2 Or $g_iStereoMode = 3)
 EndFunc
 
-; Returns True when VLC accepted the mode (its audio output exists); otherwise the caller retries later
 Func _VLC_ApplyStereoMode()
     If Not $oVLC_Player Then Return False
     Local $aR = DllCall($hVLC_Dll, "int:cdecl", "libvlc_audio_set_channel", "ptr", $oVLC_Player, "int", _VLC_StereoModeValue())
@@ -664,9 +806,6 @@ Func _VLC_ApplyStereoMode()
     Return ($aR[0] = 0)
 EndFunc
 
-; Called every 0.5s while a track is playing. VLC creates (and sometimes re-creates) its audio output after the track
-; starts and the ":stereo-mode" media option is ignored, so the mode is read back from VLC and re-applied whenever it
-; differs from the one chosen in Settings (reading is free; setting only happens when needed).
 Func _VLC_StereoMode_Retry()
     If Not $oVLC_Player Then Return
     If _VLC_Direct_GetState() <> 3 Then Return
@@ -683,7 +822,6 @@ EndFunc
 Func _VLC_Direct_GetState()
     If Not $oVLC_Player Then Return 0
     Local $aRet = DllCall($hVLC_Dll, "int:cdecl", "libvlc_media_player_get_state", "ptr", $oVLC_Player)
-    ; libvlc_state: 3=Playing, 4=Paused, 5=Stopped, 6=Ended, 7=Error
     Return $aRet[0]
 EndFunc
 
@@ -694,15 +832,11 @@ For $iMsg In $aGlobalMsgs
     DllCall("user32.dll", "bool", "ChangeWindowMessageFilter", "uint", $iMsg, "dword", 1)
 Next
 
-Global $version = "3.2"
+Global $version = "3.3"
 Global $YT_DLP_PATH = @ScriptDir & "\lib\yt-dlp.exe"
-; Tiện ích lấy phụ đề YouTube (được đóng gói từ youtube_transcript.py).
 Global $YT_TRANSCRIPT_EXE = @ScriptDir & "\lib\youtube_transcript.exe"
-Global $LYRICS_EXE_PATH = @ScriptDir & "\lib\lyrics.exe" ; built from lyrics.py
+Global $LYRICS_EXE_PATH = @ScriptDir & "\lib\lyrics.exe"
 
-; --- JS runtime cho yt-dlp (khắc phục cảnh báo "No supported JavaScript runtime could be found") ---
-; yt-dlp cần một runtime JS (deno hoặc node) để giải mã một số định dạng của YouTube.
-; Nếu có sẵn lib\deno.exe (bản portable, không cần cài đặt) thì dùng nó; nếu không, thử deno/node có sẵn trong PATH hệ thống.
 Global $YT_DENO_PATH = @ScriptDir & "\lib\deno.exe"
 Global $YT_NODE_PATH = @ScriptDir & "\lib\node.exe"
 Global $YT_JS_RUNTIME_ARG = ""
@@ -716,10 +850,8 @@ ElseIf _YT_IsInPath("node.exe") Then
     $YT_JS_RUNTIME_ARG = ' --js-runtimes node'
 EndIf
 
-; Chuỗi gọi yt-dlp.exe kèm sẵn tham số js-runtimes (dùng thay cho '"' & $YT_DLP_PATH & '"' ở mọi lệnh gọi yt-dlp)
 Global $YT_DLP_EXE = '"' & $YT_DLP_PATH & '"' & $YT_JS_RUNTIME_ARG
 
-; Kiểm tra 1 exe có tồn tại trong PATH hệ thống hay không
 Func _YT_IsInPath($sExeName)
     Local $sResult = EnvGet("PATH")
     If $sResult = "" Then Return False
@@ -748,34 +880,33 @@ Global $g_bRepeat = False
 Global $g_iFFStep = 5
 Global $g_iRWStep = 5
 Global $g_iSeekStep = 10
-Global $g_iAppVolume = 100 ; Thêm biến track Volume ảo lên tới 100%
+Global $g_iSeekTarget = -1, $g_hSeekTimer = 0
+Global $g_bSeekPending = False, $g_hSeekKeyTimer = 0, $g_hSeekSayTimer = 0, $g_iSeekRun = 0, $g_iSeekDir = 0
+Global $g_iSeekVK = 0, $g_hSeekLoadTimer = 0
+Global $g_iSeekFrom = 0, $g_bSeekLocal = False
+Global $g_sSeekCacheUrl = "", $g_sSeekCacheFile = "", $g_iSeekCachePid = 0
+OnAutoItExitRegister("_SeekCache_Exit")
+Global $g_iAppVolume = 100
 
-; --- Audio pan (Ctrl+Left / Ctrl+Right) ---
-Global Const $PAN_INCREMENT = 0.05   ; mỗi lần nhấn phím đổi 0.05
-Global Const $PAN_MAX_STEPS = 20     ; 20 bước x 0.05 = 1.0 (giới hạn biên)
-Global $g_iPanStep = 0               ; số bước hiện tại (-20..20). Dùng số nguyên để số thực không bị trôi (0.05 x n)
-Global $g_fPan = 0.0                 ; -1.0 = hoàn toàn trái, 0.0 = cân bằng (mặc định), 1.0 = hoàn toàn phải
-Global $g_aPanSess[8][3]             ; các phiên âm thanh (session) của CHÍNH app này đang được pan: [i][0]=IAudioClient, [1]=IChannelAudioVolume, [2]=GUID
+Global Const $PAN_INCREMENT = 0.05
+Global Const $PAN_MAX_STEPS = 20
+Global $g_iPanStep = 0
+Global $g_fPan = 0.0
+Global $g_aPanSess[8][3]
 Global $g_iPanSess = 0
 Global $g_hPanSyncTimer = 0
-; --- Auto pan (Settings > Player): am thanh tu dong troi qua lai giua tai trai va tai phai khi dang phat nhac ---
-Global $g_bAutoPan = False           ; settings.ini: [Settings] AutoPan=true. Khi bat, Ctrl+Left / Ctrl+Right khong con tac dung
-Global $g_iAutoPanPeriod = 8        ; giay cho mot vong trai -> phai -> trai (1-60). settings.ini: [Settings] AutoPanPeriod. Chi chinh duoc khi Auto pan dang duoc check trong Settings
-Global $g_fAutoPanPhase = 0.0        ; 0.0 - 1.0, chi tang khi nhac dang phat
-Global $g_fAutoPanPos = 0.0          ; vi tri pan hien tai khi auto pan (-1.0 .. 1.0)
+Global $g_bAutoPan = False
+Global $g_iAutoPanPeriod = 8
+Global $g_fAutoPanPhase = 0.0
+Global $g_fAutoPanPos = 0.0
 Global $g_hAutoPanTimer = 0
-Global $g_bPanDebug = False          ; settings.ini: [Settings] PanDebug=true -> ghi %AppData%\VDHMediaCenter\pan_debug.log
-
+Global $g_bPanDebug = False
 
 Global $mainform
 Global $cbo_dl_format, $btn_start_dl, $openbtn, $paste
 Global $linkedit, $play_btn, $online_play_btn
 Global $btn_Menu_Audio
 Global $g_sSupportedAudioExts = ".mp3;.m4a;.wav;.ogg;.flac;.aac;.wma;.opus;.mp4;"
-; Các định dạng mà tính năng Download thực sự tạo ra (khớp với $cbo_dl_format/$cboFormat:
-; M4A, MP3, MP4, OGG, WAV, WebM), cộng thêm file dở dang do yt-dlp sinh ra trong lúc tải
-; (*.part, *.ytdl). Dùng để lọc khi dọn file mới khi người dùng hủy tải, tránh xóa nhầm
-; các file định dạng khác không phải do lần tải đó tạo ra.
 Global $g_sDownloadSupportedExts = ".mp3;.wav;.m4a;.ogg;.mp4;.webm;.part;.ytdl;"
 Global $inp_search, $btn_search_go, $lst_results, $btn_search_hist
 Global $hDummyLoadMore = 0
@@ -786,7 +917,7 @@ Global $hHistoryGui = 0
 Global $hSearchHistoryGui = 0
 Global $hPlayGui = 0, $oVLCCtrl = 0
 Global $g_hStatusLabel = 0, $g_lblPlayerInfo = 0, $g_lblAuto = 0, $g_lblRepeat = 0
-Global $g_lblTimeInfo = 0, $g_sLastTimeInfo = "", $g_lblHint = 0 ; on-screen state/position line and key hint in the player window
+Global $g_lblTimeInfo = 0, $g_sLastTimeInfo = "", $g_lblHint = 0
 Global $menu_item_download = -1, $menu_item_channel = -1, $menu_item_browser = -1, $menu_item_copy = -1, $menu_item_desc = -1, $menu_item_comments = -1, $menu_item_transcript = -1, $menu_item_fav = -1, $menu_item_goto = -1, $menu_share_telegram = -1, $menu_share_facebook = -1, $menu_item_sleeptimer = -1, $menu_item_fileinfo = -1
 Global $menu_item_add_col = -1, $menu_item_remove_col = -1
 Global $g_fSelectionStart = -1, $g_fSelectionEnd = -1
@@ -799,28 +930,26 @@ Global $hDummyI
 Global $hDummyC
 Global $hDummy1, $hDummy2, $hDummy3, $hDummy4, $hDummy5, $hDummy6, $hDummy7, $hDummy8, $hDummy9, $hDummyP
 Global $hDummyR, $hDummyRemaining, $hDummyShiftN, $hDummyShiftB, $hDummyCtrlW, $hDummyMinus, $hDummyEqual, $hDummyS, $hDummyD, $hDummyF, $hDummyCtrlShiftE, $hDummyEsc, $hDummyG, $hDummyApps, $hDummyBracketLeft, $hDummyBracketRight, $hDummyCtrlS, $hDummyCtrlK, $hDummyCtrlC, $hDummyCtrlShiftC, $hDummyCtrlShiftD, $hDummyAltB, $hDummyAltG, $hDummyAltLeft, $hDummyAltRight
-Global $hDummyB ; "b" key: previous track (only active while a folder playlist is loaded)
-Global $hDummyCtrlHome, $hDummyCtrlEnd ; Ctrl+Home/Ctrl+End: first/last track (folder playlist only)
-Global $hDummyCtrlAltT ; Ctrl+Alt+T: mở Video Transcript
-Global $hDummyCtrlAltL ; Ctrl+Alt+L: View Lyrics
-Global $hDummyEq ; Ctrl+E: Equalizer
-Global $menu_item_lyrics = -1 ; Options > View Lyrics...
-; --- Play queue (first in, first out; kept in memory, same 1-based layout as $aSearchIds) ---
+Global $hDummyB
+Global $hDummyCtrlHome, $hDummyCtrlEnd
+Global $hDummyCtrlAltT
+Global $hDummyCtrlAltL
+Global $hDummyEq
+Global $menu_item_lyrics = -1
 Global $g_aQueueIds[1] = [""], $g_aQueueTitles[1] = [""], $g_iQueueCount = 0
-Global $menu_item_queue_add = -1, $menu_item_queue_view = -1 ; Options > Add to queue / Play queue
-Global $hDummyCtrlQ = 0, $hDummyCtrlShiftQ = 0 ; Ctrl+Q: add to queue, Ctrl+Shift+Q: open the play queue
-; --- Download queue (first in, first out; kept in memory, same 1-based layout as the play queue) ---
+Global $menu_item_queue_add = -1, $menu_item_queue_view = -1
+Global $hDummyCtrlQ = 0, $hDummyCtrlShiftQ = 0
 Global $g_aDQIds[1] = [""], $g_aDQTitles[1] = [""], $g_iDQCount = 0
-Global $menu_item_dq_add = -1 ; Options > Add to download queue
-Global $g_bTrackEnded = False ; True when _PlayInternal left because the track ended by itself (not stopped by the user)
+Global $menu_item_dq_add = -1
+Global $g_bTrackEnded = False
 Global $g_aLocalPlaylist[1] = [""]
 Global $g_iLocalPlaylistCount = 0
-Global $g_bLocalPlaylistMode = False ; True only while playing a folder-loaded playlist (enables n/b navigation)
+Global $g_bLocalPlaylistMode = False
 Global $g_sLastReportedText = "", $g_iLastReportedTime = 0
 Global $g_sCurrentVideoTitle = ""
 Global $g_sSearchFilter = "No Filter"
 Global $g_hSettingsGui, $g_hSettingsTab, $g_hSettingsDummyNext, $g_hSettingsDummyPrev
-Global $g_aSettingsHelp[80][2], $g_iSettingsHelpCount = 0 ; [handle điều khiển, nội dung mô tả] cho phím F1 trong Settings
+Global $g_aSettingsHelp[80][2], $g_iSettingsHelpCount = 0
 Global $g_hGuiDL, $g_hTabDL, $g_hDummyNextDL, $g_hDummyPrevDL
 
 Global $g_iSleepTimerDuration = 0
@@ -830,6 +959,9 @@ Global $g_pOldSearchEditProc = 0
 
 Global $SETTINGS_DIR = @AppDataDir & "\VDHMediaCenter"
 If Not FileExists($SETTINGS_DIR) Then DirCreate($SETTINGS_DIR)
+Global $LOG_DIR = $SETTINGS_DIR & "\logs"
+DirCreate($LOG_DIR)
+_AppLog_Start()
 
 Global $FAVORITES_FILE = $SETTINGS_DIR & "\favorites.dat"
 Global $HISTORY_FILE = $SETTINGS_DIR & "\watch_history.dat"
@@ -867,7 +999,6 @@ Func _ResolveTypingSounds()
     $g_sTypingSoundDir = @ScriptDir & "\sounds\" & $g_sTypingSoundSet & "\"
     $g_bTypingSoundRandom = FileExists($g_sTypingSoundDir & "typing_1.wav")
 
-    ; Tìm file cho phím Space
     If FileExists($g_sTypingSoundDir & "space.wav") Then
         $g_sSoundFile_Space = $g_sTypingSoundDir & "space.wav"
     ElseIf FileExists($g_sTypingSoundDir & "Space.wav") Then
@@ -876,7 +1007,6 @@ Func _ResolveTypingSounds()
         $g_sSoundFile_Space = ""
     EndIf
 
-    ; Tìm file cho phím Backspace/Delete
     If FileExists($g_sTypingSoundDir & "delete.wav") Then
         $g_sSoundFile_Delete = $g_sTypingSoundDir & "delete.wav"
     ElseIf FileExists($g_sTypingSoundDir & "Delete.wav") Then
@@ -885,7 +1015,6 @@ Func _ResolveTypingSounds()
         $g_sSoundFile_Delete = ""
     EndIf
 
-    ; Tìm file cho phím thường
     If FileExists($g_sTypingSoundDir & "typing.wav") Then
         $g_sSoundFile_Typing = $g_sTypingSoundDir & "typing.wav"
     ElseIf FileExists($g_sTypingSoundDir & "Typing.wav") Then
@@ -902,9 +1031,9 @@ Global $g_iLastHookTime = 0
 Global $g_iLastVkCode = 0
 Global $g_bAutoUpdate = IniRead($CONFIG_FILE, "Settings", "AutoUpdate", "true") == "true"
 Global $g_bAutoUpdateYTDLP = IniRead($CONFIG_FILE, "Settings", "AutoUpdateYTDLP", "true") == "true"
-Global $g_bMuteAppSounds = IniRead($CONFIG_FILE, "Settings", "MuteAppSounds", "false") == "true" ; Tắt toàn bộ âm thanh trong thư mục sounds (trừ âm thanh bàn phím)
-Global $g_bShowLicenseConfirm = IniRead($CONFIG_FILE, "Settings", "ShowLicenseConfirm", "true") == "true" ; Bat/tat buoc xac nhan license khi mo phan mem; tat thi khong phat dooropen.wav va vao phan mem luon
-Global $g_bShowLogo = IniRead($CONFIG_FILE, "Settings", "ShowLogo", "true") == "true" ; Bật/tắt logo khởi động; tắt thì chỉ phát âm thanh cửa rồi vào phần mềm
+Global $g_bMuteAppSounds = IniRead($CONFIG_FILE, "Settings", "MuteAppSounds", "false") == "true"
+Global $g_bShowLicenseConfirm = IniRead($CONFIG_FILE, "Settings", "ShowLicenseConfirm", "true") == "true"
+Global $g_bShowLogo = IniRead($CONFIG_FILE, "Settings", "ShowLogo", "true") == "true"
 Global $g_bSaveHistory = IniRead($CONFIG_FILE, "Settings", "SaveHistory", "true") == "true"
 Global $g_bSaveSearchHistory = IniRead($CONFIG_FILE, "Settings", "SaveSearchHistory", "true") == "true"
 Global $g_iUpdateBytesRead = 0
@@ -915,8 +1044,10 @@ Global $g_bAutoStart = IniRead($CONFIG_FILE, "Settings", "AutoStart", "false") =
 Global $g_bSkipSilence = IniRead($CONFIG_FILE, "Settings", "SkipSilence", "false") == "true"
 Global $g_iAnnouncementMode = Int(IniRead($CONFIG_FILE, "Settings", "AnnouncementMode", "0"))
 Global $g_sAudioDeviceID = IniRead($CONFIG_FILE, "Settings", "AudioDeviceID", "")
-Global $g_iAfterVideoAction = Int(IniRead($CONFIG_FILE, "Settings", "AfterVideoAction", "2")) ; 0: Close, 1: Replay, 2: Do nothing
-Global $g_iPlayAction = Int(IniRead($CONFIG_FILE, "Settings", "PlayAction", "0")) ; Nút Play trong hộp thoại tải xong: 0 = trình phát mặc định của máy tính, 1 = trình phát mặc định của ứng dụng
+Global $g_iAfterVideoAction = Int(IniRead($CONFIG_FILE, "Settings", "AfterVideoAction", "2"))
+Global $g_iPlayAction = Int(IniRead($CONFIG_FILE, "Settings", "PlayAction", "0"))
+Global Const $g_sYTClient = "visionos"
+Global $g_sYTClientUsed = ""
 Global $g_bAutoDetectLink = IniRead($CONFIG_FILE, "Settings", "AutoDetectLink", "true") == "true"
 Global $g_bVoiceAutoSearch = IniRead($CONFIG_FILE, "Settings", "VoiceAutoSearch", "true") == "true"
 Global $g_bAutoPlay = IniRead($CONFIG_FILE, "Settings", "AutoPlay", "false") == "true"
@@ -939,11 +1070,10 @@ $g_bAutoPan = IniRead($CONFIG_FILE, "Settings", "AutoPan", "false") == "true"
 $g_iAutoPanPeriod = Int(IniRead($CONFIG_FILE, "Settings", "AutoPanPeriod", "8"))
 If $g_iAutoPanPeriod < 1 Or $g_iAutoPanPeriod > 60 Then $g_iAutoPanPeriod = 8
 
-; ---- Version 3.3: voice enhancement, chapters, podcasts, extra search sources ----
-Global $g_iVoiceMode = Int(IniRead($CONFIG_FILE, "Settings", "VoiceEnhance", "0")) ; Settings > Player: 0 = Off, 1 = Light, 2 = Strong (Ctrl+Shift+V in the player)
+Global $g_iVoiceMode = Int(IniRead($CONFIG_FILE, "Settings", "VoiceEnhance", "0"))
 If $g_iVoiceMode < 0 Or $g_iVoiceMode > 2 Then $g_iVoiceMode = 0
-Global $g_bAnnounceChapters = IniRead($CONFIG_FILE, "Settings", "AnnounceChapters", "true") == "true" ; Settings > Player
-Global $g_sSearchSource = IniRead($CONFIG_FILE, "Settings", "SearchSource", "YouTube") ; Search window > Source
+Global $g_bAnnounceChapters = IniRead($CONFIG_FILE, "Settings", "AnnounceChapters", "true") == "true"
+Global $g_sSearchSource = IniRead($CONFIG_FILE, "Settings", "SearchSource", "YouTube")
 If $g_sSearchSource <> "YouTube" And $g_sSearchSource <> "SoundCloud" Then $g_sSearchSource = "YouTube"
 Global $g_aChapT[1] = [0], $g_aChapN[1] = [""], $g_iChapCount = 0, $g_iChapCur = -1
 Global $g_iChapPid = 0, $g_iChapMode = 0, $g_sChapOut = "", $g_hChapTimer = 0
@@ -952,17 +1082,15 @@ Global $hDummyChapNext = 0, $hDummyChapPrev = 0, $hDummyChapList = 0, $hDummyVoi
 Global $PODCASTS_FILE = $SETTINGS_DIR & "\podcasts.dat"
 Global $PODCAST_PLAYED_FILE = $SETTINGS_DIR & "\podcast_played.dat"
 
-; ---- Subscriptions: YouTube channels + podcasts, check for new content (Settings > General) ----
-Global $YT_SUBS_FILE = $SETTINGS_DIR & "\youtube_subs.dat"        ; one line per channel: channel id|name|id of the newest video already seen
-Global $SUB_NOTIFIED_FILE = $SETTINGS_DIR & "\subs_notified.dat"  ; one line per subscription: key|newest item already announced
-Global $g_bCheckSubsOnStart = IniRead($CONFIG_FILE, "Settings", "CheckSubsOnStart", "true") == "true" ; check the subscriptions when the application starts
-Global $g_oSubNew = 0 ; Scripting.Dictionary: "pod:feed" / "yt:channel" -> number of new items found by the last check
-Global $g_aSubJobs[1][4], $g_iSubJobN = 0, $g_iSubJobI = 0, $g_iSubPid = 0, $g_bSubData = Binary(""), $g_hSubTimer = 0 ; startup check (see _Sub_StartupCheck)
+Global $YT_SUBS_FILE = $SETTINGS_DIR & "\youtube_subs.dat"
+Global $SUB_NOTIFIED_FILE = $SETTINGS_DIR & "\subs_notified.dat"
+Global $g_bCheckSubsOnStart = IniRead($CONFIG_FILE, "Settings", "CheckSubsOnStart", "true") == "true"
+Global $g_oSubNew = 0
+Global $g_aSubJobs[1][4], $g_iSubJobN = 0, $g_iSubJobI = 0, $g_iSubPid = 0, $g_bSubData = Binary(""), $g_hSubTimer = 0
 Global $g_iSubNewPod = 0, $g_iSubNewYT = 0
-Global $g_hTypeCb = 0, $g_pTypeOld = 0, $g_hTypeEdit = 0 ; typing sounds in other input boxes (see _TypeSnd_Attach)
-Global $menu_item_yt_sub = -1 ; player Options > Subscribe to channel
+Global $g_hTypeCb = 0, $g_pTypeOld = 0, $g_hTypeEdit = 0
+Global $menu_item_yt_sub = -1
 
-; ---- Resume theo tung file nghe, Recent files/folders, Radio, Equalizer tuy chinh, Phim tat tuy chinh ----
 Global $g_bResumeLocal = IniRead($CONFIG_FILE, "Settings", "ResumeLocal", "true") == "true"
 Global $LOCAL_POSITIONS_FILE = $SETTINGS_DIR & "\local_positions.dat"
 Global $RECENT_FILES_FILE = $SETTINGS_DIR & "\recent_files.dat"
@@ -974,11 +1102,10 @@ Global $g_fEqPreamp = 0
 _EQ_LoadCustom()
 Global $g_aRadioCountries = 0, $g_aRadioLanguages = 0, $g_sRadioServer = ""
 
-; Radio: favorite stations file and recording settings (formats = the audio formats of the Download feature)
 Global $RADIO_FAV_FILE = $SETTINGS_DIR & "\radio_favorites.dat"
 Global $g_aRadioRecFormats[4] = ["M4A", "MP3", "OGG", "WAV"]
 Global $g_aRadioRecBitrates[4] = [128, 192, 256, 320]
-Global $g_aRadioRecRates[4] = [0, 22050, 44100, 48000] ; 0 = same as the station
+Global $g_aRadioRecRates[4] = [0, 22050, 44100, 48000]
 Global $g_sRadioRecPath = IniRead($CONFIG_FILE, "Settings", "RadioRecPath", @ScriptDir & "\radio_recording")
 If StringStripWS($g_sRadioRecPath, 3) = "" Then $g_sRadioRecPath = @ScriptDir & "\radio_recording"
 Global $g_sRadioRecFormat = StringUpper(IniRead($CONFIG_FILE, "Settings", "RadioRecFormat", "MP3"))
@@ -989,44 +1116,36 @@ Global $g_iRadioRecChannels = Int(IniRead($CONFIG_FILE, "Settings", "RadioRecCha
 If $g_iRadioRecChannels <> 1 Then $g_iRadioRecChannels = 2
 Global $g_iRadioRecRate = Int(IniRead($CONFIG_FILE, "Settings", "RadioRecSampleRate", "0"))
 If $g_iRadioRecRate <> 22050 And $g_iRadioRecRate <> 44100 And $g_iRadioRecRate <> 48000 Then $g_iRadioRecRate = 0
-Global $g_iRadioRecAutoStop = Int(IniRead($CONFIG_FILE, "Settings", "RadioRecAutoStop", "0")) ; minutes, 0 = never
+Global $g_iRadioRecAutoStop = Int(IniRead($CONFIG_FILE, "Settings", "RadioRecAutoStop", "0"))
 If $g_iRadioRecAutoStop < 0 Then $g_iRadioRecAutoStop = 0
 If $g_iRadioRecAutoStop > 1440 Then $g_iRadioRecAutoStop = 1440
-Global $g_iRadioRecVolume = Int(IniRead($CONFIG_FILE, "Settings", "RadioRecVolume", "100")) ; 0-100, same scale as the radio volume
+Global $g_iRadioRecVolume = Int(IniRead($CONFIG_FILE, "Settings", "RadioRecVolume", "100"))
 If $g_iRadioRecVolume < 0 Then $g_iRadioRecVolume = 0
 If $g_iRadioRecVolume > 100 Then $g_iRadioRecVolume = 100
 Global $g_iRadioRecPid = 0, $g_sRadioRecFile = "", $g_sRadioRecStation = "", $g_hRadioRecStart = 0
-Global $g_pRecPlayer = 0 ; second libvlc media player that records the station in the background (see _RadioRec_Start)
-; MP3: VLC saves the stream untouched (TS, no real-time encoding = no stutter), ffmpeg converts it to MP3 afterwards
+Global $g_pRecPlayer = 0
 Global $g_bRecPassthrough = False, $g_sRecTsFile = ""
-Global $g_aRecConv[1][4], $g_iRecConvN = 0 ; running conversions: pid, ts file, mp3 file, ffmpeg messages
+Global $g_aRecConv[1][4], $g_iRecConvN = 0
 
-; Sleep timer fade-out (shared by the Player and the Radio)
 Global $g_bSleepFade = (IniRead($CONFIG_FILE, "Settings", "SleepFade", "true") = "true")
 Global $g_iSleepFadeSecs = Int(IniRead($CONFIG_FILE, "Settings", "SleepFadeSecs", "20"))
 If $g_iSleepFadeSecs < 1 Then $g_iSleepFadeSecs = 1
 If $g_iSleepFadeSecs > 600 Then $g_iSleepFadeSecs = 600
 Global $g_bSleepFading = False, $g_hSleepFadeTimer = 0
 
-; sounds\downloading.wav loops while a download is running (see _DLSound_Start / _DLSound_Stop)
 Global $g_bDLSoundWanted = False, $g_bDLSoundOn = False, $g_bDLSoundReal = False, $g_hDLSoundAt = 0, $g_iDLSoundDelay = 0
 Global $g_iHKCount = 0
 Global $g_aHK[80][8], $g_aHKWork[80], $g_aHKListIdx[1]
 Global $g_aHKFixedMain[2][2]
 _HK_Init()
 
-; ============================================================================
-; Localization: language files live in <app folder>\lang\*.lng (UTF-8).
-; Each line:  "original English text" = "translated text"   (use \n for a new line)
-; The English text is the key, so a missing translation simply falls back to English.
-; ============================================================================
-Global $g_oLang = 0        ; Scripting.Dictionary: English key -> translation
-Global $g_oLangRev = 0     ; Scripting.Dictionary: translation -> English key
-Global $g_sLanguage = IniRead($CONFIG_FILE, "Settings", "Language", "english")   ; saved choice
-Global $g_sLangLoaded = ""                                                        ; language in memory
+Global $g_oLang = 0
+Global $g_oLangRev = 0
+Global $g_sLanguage = IniRead($CONFIG_FILE, "Settings", "Language", "english")
+Global $g_sLangLoaded = ""
 Global $g_aLangCodes[1] = ["english"]
 Global $g_aLangNames[1] = ["English"]
-Global $g_aLangKeys[1] = ["English"]    ; English name of each language = translation key for its display name
+Global $g_aLangKeys[1] = ["English"]
 _Lang_Load($g_sLanguage)
 
 Func _Lang_Decode($s)
@@ -1055,18 +1174,17 @@ EndFunc
 Func _Lang_Load($sCode)
     If Not StringRegExp($sCode, "^[A-Za-z0-9_\-]+$") Then $sCode = "english"
     If $sCode = "english" Then
-        ; English is built into the program: no language file is needed
         $g_oLang = 0
         $g_oLangRev = 0
         $g_sLangLoaded = "english"
         Return True
     EndIf
     Local $sFile = @ScriptDir & "\lang\" & $sCode & ".lng"
-    If Not FileExists($sFile) Then Return _Lang_Load("english")   ; file missing: fall back to built-in English
+    If Not FileExists($sFile) Then Return _Lang_Load("english")
     Local $oFwd = ObjCreate("Scripting.Dictionary")
     Local $oRev = ObjCreate("Scripting.Dictionary")
     If Not IsObj($oFwd) Or Not IsObj($oRev) Then Return False
-    Local $hFile = FileOpen($sFile, 256) ; UTF-8, no BOM
+    Local $hFile = FileOpen($sFile, 256)
     If $hFile = -1 Then Return False
     Local $sData = FileRead($hFile)
     FileClose($hFile)
@@ -1088,7 +1206,6 @@ Func _Lang_Load($sCode)
     Return True
 EndFunc
 
-; Translate a plain text
 Func _T($sText)
     $sText = String($sText)
     If IsObj($g_oLang) Then
@@ -1097,7 +1214,6 @@ Func _T($sText)
     Return $sText
 EndFunc
 
-; Translate a template containing {1}..{5} placeholders and fill them in
 Func _TF($sTemplate, $v1 = "", $v2 = "", $v3 = "", $v4 = "", $v5 = "")
     Local $s = String($sTemplate)
     If IsObj($g_oLang) And $g_oLang.Exists($s) Then
@@ -1105,7 +1221,6 @@ Func _TF($sTemplate, $v1 = "", $v2 = "", $v3 = "", $v4 = "", $v5 = "")
     Else
         $s = _Lang_Decode($s)
     EndIf
-    ; two passes so a value that itself contains "{2}" is never substituted again
     For $i = 1 To 5
         $s = StringReplace($s, "{" & $i & "}", Chr(1) & $i & Chr(2))
     Next
@@ -1116,7 +1231,6 @@ Func _TF($sTemplate, $v1 = "", $v2 = "", $v3 = "", $v4 = "", $v5 = "")
     Return $s
 EndFunc
 
-; Translate every item of a "a|b|c" list (used for combo boxes)
 Func _TL($sList)
     Local $a = StringSplit($sList, "|", 2)
     Local $sOut = ""
@@ -1126,7 +1240,6 @@ Func _TL($sList)
     Return StringTrimRight($sOut, 1)
 EndFunc
 
-; Reverse lookup: translated text -> original English text (for logic that compares text)
 Func _TR($sText)
     If IsObj($g_oLangRev) Then
         If $g_oLangRev.Exists($sText) Then Return $g_oLangRev.Item($sText)
@@ -1134,13 +1247,12 @@ Func _TR($sText)
     Return $sText
 EndFunc
 
-; Read one header line (e.g. "@Name = ...") of a language file. Tolerates BOM, CRLF and quotes.
 Func _Lang_ReadHeader($sFile, $sField)
-    Local $h = FileOpen($sFile, 256) ; UTF-8, no BOM
+    Local $h = FileOpen($sFile, 256)
     If $h = -1 Then Return ""
     Local $sData = FileRead($h)
     FileClose($h)
-    $sData = StringReplace($sData, ChrW(0xFEFF), "")   ; stray BOM would hide the first line
+    $sData = StringReplace($sData, ChrW(0xFEFF), "")
     Local $a = StringRegExp($sData, "(?m)^[ \t]*@" & $sField & "[ \t]*=[ \t]*(.*?)[ \t\r]*$", 1)
     If @error Then Return ""
     Local $sVal = $a[0]
@@ -1148,22 +1260,18 @@ Func _Lang_ReadHeader($sFile, $sField)
     Return StringStripWS($sVal, 3)
 EndFunc
 
-; Display name of a language file (line "@Name = ...", written in that language itself)
 Func _Lang_ReadName($sFile)
     Return _Lang_ReadHeader($sFile, "Name")
 EndFunc
 
-; Fill $g_aLangCodes / $g_aLangNames / $g_aLangKeys from the lang folder
-;   $g_aLangNames = native name from "@Name"    (e.g. "Tieng Viet")
-;   $g_aLangKeys  = English name from "@English" (e.g. "Vietnamese"), used as the translation key
 Func _Lang_Scan()
-    Local $sCodes = "english|", $sNames = "English|", $sKeys = "English|"    ; built-in English is always available
+    Local $sCodes = "english|", $sNames = "English|", $sKeys = "English|"
     Local $hSearch = FileFindFirstFile(@ScriptDir & "\lang\*.lng")
     If $hSearch <> -1 Then
         While 1
             Local $sName = FileFindNextFile($hSearch)
             If @error Then ExitLoop
-            If @extended Then ContinueLoop                      ; skip folders
+            If @extended Then ContinueLoop
             Local $sCode = StringTrimRight($sName, 4)
             If Not StringRegExp($sCode, "^[A-Za-z0-9_\-]+$") Or $sCode = "english" Then ContinueLoop
             Local $sFile = @ScriptDir & "\lang\" & $sName
@@ -1182,11 +1290,6 @@ Func _Lang_Scan()
     $g_aLangKeys = StringSplit(StringTrimRight($sKeys, 1), "|", 2)
 EndFunc
 
-; Text shown in the language combo box for language number $i.
-; Shown as ONE name only, in the current UI language: the key is the English name of the language
-; ("@English" header of its .lng, e.g. "Vietnamese"). With the English UI it is shown as is
-; (English / Vietnamese); with another UI the translation in that .lng is used
-; (e.g. "Vietnamese" = "Tieng Viet", "English" = "Tieng Anh").
 Func _Lang_DisplayName($i)
     Local $sShown = _T($g_aLangKeys[$i])
     If $sShown = "" Then $sShown = $g_aLangNames[$i]
@@ -1199,19 +1302,9 @@ If Not FileExists($g_sRadioRecPath) Then DirCreate($g_sRadioRecPath)
 _RadioRec_CleanupTemp()
 
 If Not FileExists($YT_DLP_PATH) Then
-    MsgBox(16, _T("Error"), _T("The file lib\yt-dlp.exe does not exist!") & @CRLF & _T("Please double-check the lib folder."))
+    _MsgLog(16, _T("Error"), _T("The file lib\yt-dlp.exe does not exist!") & @CRLF & _T("Please double-check the lib folder."))
 EndIf
 
-; --- Kiem tra giay phep moi lan chay, phat am thanh cua tuong ung truoc khi phat logo ---
-; Da chap nhan  : phat dooropen.wav roi moi toi logo.
-; Chua chap nhan: hien hop thoai License Agreement (license_agreement.wav);
-;                 Accept -> dooropen.wav roi toi logo; Decline -> doorclose.wav roi thoat phan mem.
-; Tuy chon Settings > General "Show license confirmation when the application starts":
-;   Tat: bo qua hoan toan buoc license, KHONG phat dooropen.wav, vao phan mem luon.
-;   Bat: giu nguyen hanh vi o tren, them thong bao bang van ban:
-;        - Da chap nhan truoc do: doc "License accepted" cung luc voi dooropen.wav.
-;        - Bam Accept : phat accept.wav va doc van ban da chap nhan license (khong dung hop thoai).
-;        - Bam Decline: phat decline.wav va doc van ban neu khong chap nhan thi vui long khong su dung phan mem.
 If $g_bShowLicenseConfirm Then
     If IniRead($CONFIG_FILE, "License", "Accepted", "false") = "true" Then
         _NVDA_Speak(_T("License accepted. You have already accepted the license."))
@@ -1230,7 +1323,6 @@ If $g_bShowLicenseConfirm Then
     EndIf
 EndIf
 
-; Logo khoi dong (co the tat trong Settings > General). Khi tat: chi phat am thanh cua o tren roi vao phan mem.
 If $g_bShowLogo Then
     $lding=GUICreate(_T("loading"),300,300)
     GUISetBkColor($COLOR_BLUE)
@@ -1253,13 +1345,9 @@ If $g_bShowLogo Then
     GUIDelete($lding)
 EndIf
 
-; Khong co $WS_SYSMENU => an nut Close (X), Minimize va menu he thong tren thanh tieu de.
-; Thoat ung dung bang Preferences > Exit hoac Ctrl+W.
-; Giu $WS_SYSMENU de thanh menu (Preferences/Help) dieu huong Trai/Phai binh thuong;
-; nut Close (X) bi vo hieu hoa ngay duoi day thay vi bo han style.
 $mainform = GUICreate(_TF("VDHMediaCenter version{1}", $version), 300, 630, -1, -1, BitOR($WS_CAPTION, $WS_POPUP, $WS_SYSMENU))
 Local $hSysMenuMain = DllCall("user32.dll", "handle", "GetSystemMenu", "hwnd", $mainform, "bool", 0)
-If Not @error And IsArray($hSysMenuMain) Then DllCall("user32.dll", "bool", "EnableMenuItem", "handle", $hSysMenuMain[0], "uint", 0xF060, "uint", 0x0001) ; SC_CLOSE, MF_BYCOMMAND|MF_GRAYED
+If Not @error And IsArray($hSysMenuMain) Then DllCall("user32.dll", "bool", "EnableMenuItem", "handle", $hSysMenuMain[0], "uint", 0xF060, "uint", 0x0001)
 GUISetBkColor($COLOR_BLUE)
 GUISetFont(9, 400, 0, "Segoe UI")
 
@@ -1294,8 +1382,9 @@ Global $menu_about = GUICtrlCreateMenuItem(_T("About..."), $menu_help)
 Global $menu_website = GUICtrlCreateMenuItem(_T("Visit &Website..."), $menu_help)
 Global $menu_readme = GUICtrlCreateMenuItem(_T("Readme... (F1)"), $menu_help)
 Global $menu_contact = GUICtrlCreateMenuItem(_T("Contact..."), $menu_help)
-Global $menu_update_ytdlp = GUICtrlCreateMenuItem(_T("Checked for updates &yt_dlp..."), $menu_help)
-Global $menu_Update_app = GUICtrlCreateMenuItem(_T("Checked for &Updates..."), $menu_help)
+Global $menu_updates = GUICtrlCreateMenu(_T("&Updates"), $menu_help)
+Global $menu_Update_app = GUICtrlCreateMenuItem(_T("Check &application updates..."), $menu_updates)
+Global $menu_update_ytdlp = GUICtrlCreateMenuItem(_T("Check &YouTube components updates..."), $menu_updates)
 Global $menuChangelog = GuiCtrlCreateMenuItem(_T("view changelog..."), $menu_help)
 Global $menuContribute = GuiCtrlCreateMenuItem(_T("con&tribute..."), $menu_help)
 Global $menuSendFeedback = GuiCtrlCreateMenuItem(_T("Send &feedback..."), $menu_help)
@@ -1303,32 +1392,18 @@ Global $menuSendFeedback = GuiCtrlCreateMenuItem(_T("Send &feedback..."), $menu_
 GUISetState(@SW_SHOW, $mainform)
 ControlFocus($mainform, "", $label)
 
-
-; ==========================================================================
-;  FIX: chi cho phep MOT giao dien hoat dong tai mot thoi diem
-;  - _RunSubWindow(): an giao dien chinh truoc khi mo cua so con,
-;    hien lai sau khi cua so con dong.
-;  - _GuiMsg(): chi lay thong diep cua dung cua so dang xu ly,
-;    bo qua thong diep den tu cua so khac (tranh 2 giao dien cung hoat dong).
-; ==========================================================================
 Global $g_bSubWindowOpen = False
 
 Func _RunSubWindow($sFunc)
-    If $g_bSubWindowOpen Then Return ; da co mot cua so con dang mo
+    If $g_bSubWindowOpen Then Return
     $g_bSubWindowOpen = True
 
-    ; KHONG an/vo hieu hoa giao dien chinh ngay luc nay. Neu an truoc khi cua so con
-    ; kip tao, Windows se chuyen focus sang ung dung khac, khien nguoi dung phai cho
-    ; (man hinh trong, NVDA doc cua so khac) roi cua so con moi hien len.
-    ; Thay vao do, cua so con duoc tao va hien ra truoc; giao dien chinh se duoc an
-    ; ngay sau do bang _HideMainDeferred() (chay ngam luc vong lap cua so con hoat dong).
     AdlibRegister("_HideMainDeferred", 100)
 
     Call($sFunc)
 
     AdlibUnRegister("_HideMainDeferred")
 
-    ; Tra lai giao dien chinh
     If IsHWnd($mainform) Then
         GUISetState(@SW_ENABLE, $mainform)
         GUISetState(@SW_SHOW, $mainform)
@@ -1339,12 +1414,10 @@ Func _RunSubWindow($sFunc)
     $g_bSubWindowOpen = False
 EndFunc
 
-; Chay ngam sau khi cua so con da hien: luc nay moi vo hieu hoa + an giao dien chinh.
 Func _HideMainDeferred()
     AdlibUnRegister("_HideMainDeferred")
     If Not $g_bSubWindowOpen Then Return
     If IsHWnd($mainform) Then
-        ; Luu cua so GUI hien hanh de tranh cac control dang tao do bi gan nham vao giao dien chinh
         Local $hPrevGui = GUISwitch($mainform)
         GUISetState(@SW_DISABLE, $mainform)
         GUISetState(@SW_HIDE, $mainform)
@@ -1352,8 +1425,6 @@ Func _HideMainDeferred()
     EndIf
 EndFunc
 
-; Thay cho GUIGetMsg() trong vong lap cua cua so con.
-; Tra ve 0 neu thong diep khong thuoc ve $hGui.
 Func _GuiMsg($hGui)
     Local $aMsg = GUIGetMsg(1)
     If Not IsArray($aMsg) Then Return 0
@@ -1362,9 +1433,6 @@ Func _GuiMsg($hGui)
     Return $aMsg[0]
 EndFunc
 
-; Enter bi chan boi phim tat {ENTER} (dummy) nen nut dang focus khong tu kich hoat.
-; Ham nay tra ve ID cua nut (trong mang $aIds) dang co focus trong cua so $hGui, hoac 0 neu
-; focus khong nam tren nut nao. Dung de doi Enter thanh nhan nut do.
 Func _EnterFocusedButton($hGui, $aIds)
     Local $hFocus = ControlGetHandle($hGui, "", ControlGetFocus($hGui))
     If Not IsHWnd($hFocus) Then Return 0
@@ -1374,9 +1442,6 @@ Func _EnterFocusedButton($hGui, $aIds)
     Return 0
 EndFunc
 
-; Phim tat {ENTER} (dummy) chan Enter cua cac nut bam. Ham nay chi bat phim tat Enter khi
-; danh sach $hList dang co focus; khi focus o nut bam thi tat no de Enter nhan nut nhu mac dinh cua Windows.
-; Goi o dau moi vong lap. $aFull = bang phim tat day du cua cua so, $bOn = trang thai hien tai.
 Func _SyncEnterAccel($hGui, ByRef $aFull, $idList, ByRef $bOn)
     Local $bWant = (ControlGetHandle($hGui, "", ControlGetFocus($hGui)) = GUICtrlGetHandle($idList))
     If $bWant = $bOn Then Return
@@ -1391,7 +1456,6 @@ Func _SyncEnterAccel($hGui, ByRef $aFull, $idList, ByRef $bOn)
         GUISetAccelerators($aOff, $hGui)
     EndIf
 EndFunc
-
 
 Func _ShowDirectLinkPlayer()
     Local $hDirectGui = GUICreate(_T("Direct Link Player"), 400, 150, -1, -1, BitOR($WS_CAPTION, $WS_POPUPWINDOW, $WS_VISIBLE))
@@ -1420,23 +1484,19 @@ Func _ShowDirectLinkPlayer()
             Case $btnOk
                 Local $sUrl = GUICtrlRead($inpUrl)
                 If $sUrl = "" Then
-                    MsgBox(16, _T("Error"), _T("Please enter the Direct URL!"))
+                    _MsgLog(16, _T("Error"), _T("Please enter the Direct URL!"))
                 Else
                     GUIDelete($hDirectGui)
 
-                    ; Create loading dialog
                     Local $hLoading = GUICreate(_T("Loading"), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW))
                     GUICtrlCreateLabel(_T("Loading stream, please wait..."), 10, 25, 230, 30, $SS_CENTER)
                     GUISetBkColor(0xFFFFFF, $hLoading)
                     GUISetState(@SW_SHOW, $hLoading)
-                    ; Thông báo cho NVDA
                     _NVDA_Speak(_T("Loading stream, please wait."))
 
-                    ; Phát loading.wav (không chặn) và ok.wav
                     _AppSoundPlay(@ScriptDir & "\sounds\loading.wav")
                     _AppSoundPlay(@ScriptDir & "\sounds\ok.wav")
 
-                    ; Giảm trì hoãn để phản hồi nhanh hơn
                     Sleep(30)
 
                     _PlayInternal($sUrl, _T("Direct Link Player"), False, $hLoading, False, "")
@@ -1454,7 +1514,6 @@ Local $hDummyEscMain = GUICtrlCreateDummy()
 Local $hDummySettings = GUICtrlCreateDummy()
 Local $hDummyEnterMain = GUICtrlCreateDummy()
 
-; Phim tat cua cua so chinh: ghep tu bang phim tat tuy chinh (Settings > Shortcuts)
 $g_aHKFixedMain[0][0] = "{ESC}"
 $g_aHKFixedMain[0][1] = $hDummyEscMain
 $g_aHKFixedMain[1][0] = "{ENTER}"
@@ -1485,21 +1544,17 @@ _HK_ApplyMain()
 
 If $g_bAutoDetectLink Then _AutoDetectClipboardLink()
 _AddDefenderExclusion()
-_Recent_MigrateHistory() ; mot lan: chuyen cac bai nghe cuc bo cu tu Watch History sang Recent Files
+_Recent_MigrateHistory()
 
-; Auto update check if enabled (app update and/or yt-dlp update)
 If $g_bAutoUpdate Or $g_bAutoUpdateYTDLP Then
-    AdlibRegister("_CheckUpdatesSilently", 5000) ; Wait 5s after start to not bother user immediately
+    AdlibRegister("_CheckUpdatesSilently", 5000)
 EndIf
 
-; Subscriptions: look for new podcast episodes and new YouTube videos in the background (Settings > General).
-; Something new = new_content.wav + a short announcement; nothing new = silence. When the option is off, nothing is checked here.
 If $g_bCheckSubsOnStart Then AdlibRegister("_Sub_StartupCheck", 8000)
 
 While 1
     Local $msg = GUIGetMsg()
 
-    ; Handle Enter key for buttons on Main GUI
     If $msg = $hDummyEnterMain Then
         Local $hFocus = ControlGetHandle($mainform, "", ControlGetFocus($mainform))
         Switch $hFocus
@@ -1540,17 +1595,7 @@ While 1
 
     Switch $msg
         Case $GUI_EVENT_CLOSE, $menu_exit
-            _Quit_App() ; phat doorclose.wav, an ngay moi cua so roi ket thuc tien trinh dut khoat
-            ; KHÔNG gọi _VLC_Cleanup() ở đây nữa: hàm đó gọi libvlc_media_player_stop
-            ; rồi libvlc_release rồi DllClose(libvlc.dll) - yêu cầu VLC "dọn dẹp đúng
-            ; chuẩn", tức phải join hết các luồng nội bộ (mạng, giải mã, âm thanh) trước
-            ; khi được unload. Nếu đang phát một luồng mạng (YouTube...), bước dừng này
-            ; có thể bị treo vài giây (lỗi khá phổ biến của libvlc_media_player_stop với
-            ; network stream) - đây chính là lý do Alt+F4 gần đây bị chậm/đứng hình một
-            ; lúc mới đóng hẳn. Vì app sắp Exit() hoàn toàn ngay sau đó, việc "dọn sạch"
-            ; này không cần thiết - Windows sẽ tự thu hồi toàn bộ handle/DLL/luồng ngay
-            ; khi tiến trình kết thúc, nên bỏ qua bước này giúp đóng app nhanh và ổn định
-            ; như trước, bất kể đang phát gì.
+            _Quit_App()
             Exit
 
         Case $btn_Menu_DL
@@ -1648,86 +1693,51 @@ While 1
             _GlobalSoundPlay("sounds/enter.wav", "system")
             _RunSubWindow("_ShowSettings")
         Case $hDummyEscMain
-            ; Prevent closing with Escape
     EndSwitch
 WEnd
 
 Func _CheckUpdatesSilently()
-    ; Neu dang co cua so con mo thi hoan lai, tranh mo them giao dien chong len nhau
     If $g_bSubWindowOpen Then Return
     AdlibUnRegister("_CheckUpdatesSilently")
-    ; Kiểm tra tuần tự: cập nhật ứng dụng trước, sau đó mới đến yt-dlp,
-    ; để tránh 2 hộp thoại kiểm tra cập nhật chồng lên nhau gây rối người dùng.
     If $g_bAutoUpdate Then
         If Ping("github.com", 1000) > 0 Then
-            _CheckGithubUpdate(True) ; Gọi ngầm không hiển thị GUI
+            _CheckGithubUpdate(True)
         EndIf
     EndIf
 
     If $g_bAutoUpdateYTDLP Then
         If Ping("github.com", 1000) > 0 Then
-            _Check_YTDLP_Update(True) ; Gọi ngầm không hiển thị GUI
+            _Check_YTDLP_Update(True)
         EndIf
     EndIf
 EndFunc
 
-; Diệt TOÀN BỘ cây tiến trình bắt đầu từ $iPid (dùng "taskkill /F /T /PID").
-; Lý do cần hàm riêng: yt-dlp thường tự sinh ra tiến trình ffmpeg con (để ghép
-; audio/video hoặc convert sang định dạng đích như mp3) như một tiến trình Windows
-; ĐỘC LẬP. Nếu chỉ ProcessClose($iPid) (diệt mỗi yt-dlp.exe) thì ffmpeg con này
-; KHÔNG bị ảnh hưởng - nó vẫn tiếp tục chạy mồ côi và tiếp tục ghi vào file .mp3/
-; .m4a/... dù người dùng đã bấm Yes để hủy. Đây chính là nguyên nhân file tải vẫn
-; "tiếp tục" sau khi hủy và không xóa được (file đang bị ffmpeg giữ/khóa).
-; "taskkill /T" diệt cả tiến trình cha lẫn mọi tiến trình con của nó theo đúng cây
-; tiến trình thật (không đoán tên), nên đáng tin cậy hơn nhiều so với việc gọi
-; ProcessClose("ffmpeg.exe") theo tên (cách cũ), vốn có thể: (1) trễ nhịp - nếu
-; ffmpeg chưa kịp khởi động tại đúng thời điểm gọi thì sẽ không bị diệt và tiếp tục
-; sống sót, hoặc (2) diệt nhầm một tiến trình ffmpeg.exe KHÁC đang chạy cho việc
-; khác trong app (ví dụ ffmpeg quét khoảng lặng của tính năng Skip Silence).
-; Hàm này CHỜ cho đến khi taskkill thực sự chạy xong và xác nhận $iPid đã thoát
-; hẳn, trước khi trả về - để bước xóa file phía sau không bị tranh chấp khóa file.
 Func _KillProcessTree($iPid)
     If $iPid = 0 Then Return
     Local $iTaskKillPid = Run(@ComSpec & ' /c taskkill /F /T /PID ' & $iPid, "", @SW_HIDE)
-    ProcessWaitClose($iTaskKillPid, 5) ; Đợi lệnh taskkill tự nó chạy xong (thường gần như tức thì)
-    ProcessWaitClose($iPid, 3) ; Xác nhận tiến trình chính (yt-dlp) đã thực sự thoát hẳn
-    If ProcessExists($iPid) Then ProcessClose($iPid) ; Phòng hờ cực hiếm: vẫn còn sống -> thử lại lần nữa
+    ProcessWaitClose($iTaskKillPid, 5)
+    ProcessWaitClose($iPid, 3)
+    If ProcessExists($iPid) Then ProcessClose($iPid)
 EndFunc
 
-; ---- Tiến độ tải THẬT từ yt-dlp (đọc từ stdout, lệnh phải có --newline) ----
-; Mảng trạng thái $aP:
-;   [0] = mục (video) hiện tại trong playlist   [1] = tổng số mục
-;   [2] = luồng hiện tại (video/audio tải riêng) [3] = tổng số luồng của mục đó
-;   [4] = % của luồng hiện tại (0-100)           [5] = phần dòng chưa trọn (đệm)
-;   [6] = đã nhận được thông tin tiến độ chưa
-; yt-dlp tải video và audio thành 2 luồng riêng, mỗi luồng chạy 0 -> 100%, nên nếu chỉ
-; hiển thị % của từng luồng thì thanh sẽ tụt về 0 giữa chừng. Ở đây gộp tất cả các luồng
-; (và các mục trong playlist) thành MỘT thanh liền mạch 0 -> 100%.
 Func _DL_NewProgressState()
-    ; [7] = kích thước (byte) luồng hiện tại, 0 = chưa biết   [8] = tổng byte các luồng đã xong của mục hiện tại
-    ; [9] = số luồng đã xong có biết kích thước                 [10] = tổng byte các mục đã xong  [11] = số mục đã xong có biết kích thước
-    ; [12] = mốc thời gian lấy mẫu tốc độ gần nhất  [13] = tỉ lệ tại mốc đó  [14] = tốc độ làm mịn (tỉ lệ/giây)
-    ; [15] = mốc thời gian khi tiến độ thật xuất hiện lần đầu (0 = chưa có)
     Local $aP[16] = [1, 1, 0, 1, 0, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     Return $aP
 EndFunc
 
-; Nạp thêm dữ liệu stdout mới. Trả về % tổng thể (0-99), hoặc -1 nếu chưa có thông tin nào.
-; (100% chỉ được đặt khi tiến trình đã thực sự kết thúc, vì sau khi tải xong còn bước ghép/chuyển đổi.)
 Func _DL_FeedProgress(ByRef $aP, $sChunk)
     $aP[5] &= $sChunk
     Local $i, $aM, $sLine, $aLines, $iLast = -1, $nItemBytes, $iKnownStr, $nSz
     If $aP[5] <> "" Then
         $aLines = StringSplit(StringReplace($aP[5], @CR, @LF), @LF, 2)
         $iLast = UBound($aLines) - 1
-        $aP[5] = $aLines[$iLast] ; dòng cuối có thể chưa trọn -> giữ lại cho lần sau
+        $aP[5] = $aLines[$iLast]
     EndIf
     For $i = 0 To $iLast - 1
         $sLine = StringStripWS($aLines[$i], 3)
         If StringRegExp($sLine, "^\[download\] Downloading item \d+ of \d+") Then
             $aM = StringRegExp($sLine, "item (\d+) of (\d+)", 1)
             If Not @error Then
-                ; Chốt dung lượng mục vừa xong (nếu biết đủ) để ước lượng các mục còn lại chính xác hơn
                 $nItemBytes = $aP[8] + $aP[7]
                 $iKnownStr = $aP[9] + (($aP[7] > 0) ? 1 : 0)
                 If $nItemBytes > 0 And $iKnownStr >= $aP[2] Then
@@ -1745,11 +1755,10 @@ Func _DL_FeedProgress(ByRef $aP, $sChunk)
                 $aP[6] = 1
             EndIf
         ElseIf StringRegExp($sLine, "Downloading \d+ format\(s\):") Then
-            ; vd: "Downloading 1 format(s): 137+140" -> 2 luồng
             $aM = StringRegExp($sLine, "format\(s\):\s*(\S+)", 1)
             If Not @error Then $aP[3] = UBound(StringSplit($aM[0], "+", 2))
         ElseIf StringRegExp($sLine, "^\[download\] Destination:") Then
-            If $aP[7] > 0 Then ; chốt dung lượng luồng trước
+            If $aP[7] > 0 Then
                 $aP[8] += $aP[7]
                 $aP[9] += 1
             EndIf
@@ -1767,7 +1776,6 @@ Func _DL_FeedProgress(ByRef $aP, $sChunk)
             $aP[4] = 100
             $aP[6] = 1
         Else
-            ; vd: "[download]  45.0% of   5.00MiB at  1.20MiB/s ETA 00:03" (cũng nhận "of ~ 5.00MiB")
             $aM = StringRegExp($sLine, "^\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+~?\s*(\d+(?:\.\d+)?)\s*([KMGT]?i?B))?", 1)
             If Not @error Then
                 If $aP[2] < 1 Then $aP[2] = 1
@@ -1786,7 +1794,6 @@ Func _DL_FeedProgress(ByRef $aP, $sChunk)
     Return Int($nFrac * 100)
 EndFunc
 
-; Đổi "5.00" + "MiB" thành số byte.
 Func _DL_ParseSize($sNum, $sUnit)
     Local $nMul = 1
     Switch StringUpper(StringLeft($sUnit, 1))
@@ -1802,10 +1809,6 @@ Func _DL_ParseSize($sNum, $sUnit)
     Return Number($sNum) * $nMul
 EndFunc
 
-; Tỉ lệ hoàn thành tổng thể (số thực 0 -> 0.99), hoặc -1 nếu chưa có thông tin tiến độ.
-; Tính theo DUNG LƯỢNG THẬT (byte) của từng luồng/mục khi yt-dlp báo kích thước, nên luồng lớn (video)
-; và luồng nhỏ (audio) được cân đúng trọng số; luồng/mục chưa biết kích thước được ước bằng mức trung bình
-; của những phần đã biết. Nếu chưa biết kích thước thì quay về cách chia đều theo số luồng/số mục.
 Func _DL_Fraction(ByRef $aP)
     If Not $aP[6] Then Return -1
     Local $iTotStreams = $aP[3]
@@ -1844,7 +1847,6 @@ Func _DL_Fraction(ByRef $aP)
     Return $nAll
 EndFunc
 
-; Đổi số giây thành chuỗi dễ đọc: "5s", "2m 05s", "1h 02m 05s" (dịch được qua file ngôn ngữ).
 Func _DL_FormatDuration($iSec)
     $iSec = Int($iSec)
     If $iSec < 0 Then $iSec = 0
@@ -1856,14 +1858,10 @@ Func _DL_FormatDuration($iSec)
     Return _TF("{1}s", $iS)
 EndFunc
 
-; Ước lượng thời gian còn lại (giây). Trả về -1 nếu chưa đủ dữ liệu.
-; Cách tính: tỉ lệ hoàn thành THẬT (theo byte, xem _DL_Fraction) chia cho tốc độ tiến độ, trong đó tốc độ là
-; trung bình của (a) tốc độ trung bình kể từ lúc yt-dlp bắt đầu báo tiến độ (không tính thời gian lấy thông
-; tin ban đầu) và (b) tốc độ gần đây làm mịn (lấy mẫu mỗi giây) để phản ứng khi mạng nhanh/chậm đi.
 Func _DL_RemainingSecs(ByRef $aP)
     Local $nFrac = _DL_Fraction($aP)
     If $nFrac < 0 Then Return -1
-    If $aP[15] = 0 Then ; lần đầu có tiến độ: đặt mốc, chưa tính được
+    If $aP[15] = 0 Then
         $aP[15] = TimerInit()
         $aP[12] = $aP[15]
         $aP[13] = $nFrac
@@ -1871,7 +1869,7 @@ Func _DL_RemainingSecs(ByRef $aP)
     EndIf
     Local $nSince = TimerDiff($aP[15]) / 1000
     Local $nDt = TimerDiff($aP[12]) / 1000
-    If $nDt >= 1 Then ; lấy mẫu tốc độ tức thời mỗi giây rồi làm mịn
+    If $nDt >= 1 Then
         Local $nDf = $nFrac - $aP[13]
         If $nDf < 0 Then $nDf = 0
         Local $nInst = $nDf / $nDt
@@ -1883,7 +1881,7 @@ Func _DL_RemainingSecs(ByRef $aP)
         $aP[12] = TimerInit()
         $aP[13] = $nFrac
     EndIf
-    If $nFrac >= 0.99 Then Return 0 ; phần tải đã xong (còn bước ghép/chuyển đổi)
+    If $nFrac >= 0.99 Then Return 0
     If $nSince < 2 Then Return -1
     Local $nRate = $nFrac / $nSince
     If $aP[14] > 0 And $nRate > 0 Then $nRate = 0.5 * $nRate + 0.5 * $aP[14]
@@ -1893,8 +1891,6 @@ Func _DL_RemainingSecs(ByRef $aP)
     Return $iRem
 EndFunc
 
-; Chuỗi trạng thái "Thời gian đã trôi qua: ... | Thời gian còn lại: ..." dùng cho phần tải xuống.
-; Luôn hiện đủ cả hai nhãn; khi chưa đủ dữ liệu thì phần còn lại ghi "đang tính...".
 Func _DL_TimeStatusText($iStartTimer, ByRef $aP)
     Local $sElapsed = _DL_FormatDuration(TimerDiff($iStartTimer) / 1000)
     Local $iRem = _DL_RemainingSecs($aP)
@@ -1902,15 +1898,9 @@ Func _DL_TimeStatusText($iStartTimer, ByRef $aP)
     Return _TF("Elapsed time: {1} | Remaining time: {2}", $sElapsed, $sRem)
 EndFunc
 
-; Chạy lệnh tải xuống (yt-dlp) với cửa sổ console ẩn.
-; Đọc stdout/stderr qua pipe (được rút liên tục trong vòng lặp nên không bị đầy/treo) để lấy
-; % tiến độ THẬT của yt-dlp; thanh tiến trình chạy liền mạch 0 -> 100%, không tụt về 0.
-; Khi người dùng đóng cửa sổ (hủy) sẽ có hộp thoại xác nhận; nếu chọn Yes và có
-; truyền $sWatchDir, file đang tải dở (*.part, *.ytdl) trong thư mục đó sẽ bị xóa.
-; Trả về True nếu tải xong, False nếu người dùng huỷ (đã xác nhận).
 Func _RunDownloadWithProgress($sCmd, $idProgress = -1, $idLabel = -1, $sWatchDir = "")
     Local $sFilesBefore = ""
-    If $sWatchDir <> "" Then $sFilesBefore = _ListFilesRecursive($sWatchDir) ; "Trước ảnh" để biết file nào mới sinh ra
+    If $sWatchDir <> "" Then $sFilesBefore = _ListFilesRecursive($sWatchDir)
 
     Local $iPid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
     Local $iStart = TimerInit()
@@ -1922,17 +1912,18 @@ Func _RunDownloadWithProgress($sCmd, $idProgress = -1, $idLabel = -1, $sWatchDir
     If $idLabel <> -1 Then GUICtrlSetData($idLabel, _T("Downloading..."))
     _DLSound_Start()
 
+    Local $sDlErr = ""
     While ProcessExists($iPid)
         _DLSound_Tick()
         Local $iRealPct = _DL_FeedProgress($aProg, StdoutRead($iPid))
-        StderrRead($iPid) ; rút bỏ để pipe stderr không bị đầy
-        If $iRealPct > $iShownPct Then ; chỉ tăng, không bao giờ lùi
+        $sDlErr = StringRight($sDlErr & StderrRead($iPid), 4000)
+        If $iRealPct > $iShownPct Then
             $iShownPct = $iRealPct
             If $idProgress <> -1 Then GUICtrlSetData($idProgress, $iShownPct)
         EndIf
         If $idLabel <> -1 Then
             Local $sNewLbl = _T("Downloading...") & " " & _DL_TimeStatusText($iStart, $aProg)
-            If $sNewLbl <> $sLastLbl Then ; chỉ cập nhật khi nội dung đổi để trình đọc màn hình không đọc lặp
+            If $sNewLbl <> $sLastLbl Then
                 GUICtrlSetData($idLabel, $sNewLbl)
                 $sLastLbl = $sNewLbl
             EndIf
@@ -1941,32 +1932,23 @@ Func _RunDownloadWithProgress($sCmd, $idProgress = -1, $idLabel = -1, $sWatchDir
         If GUIGetMsg() = $GUI_EVENT_CLOSE Then
             Local $sConfirmMsg = _T("Are you sure you want to cancel?")
             If $sWatchDir <> "" Then $sConfirmMsg &= @CRLF & @CRLF & _T("The file currently being downloaded will be deleted.")
-            Local $iConfirm = MsgBox(4 + 32 + 256, _T("Cancel"), $sConfirmMsg) ; Yes/No, question icon, default = Yes
-            If $iConfirm = 6 Then ; IDYES
-                ; Diệt cả cây tiến trình (yt-dlp + ffmpeg con nếu có) và đợi thoát hẳn
-                ; trước khi xóa file, để tránh trường hợp ffmpeg con vẫn sống sót và
-                ; tiếp tục ghi vào file .mp3/... sau khi đã hủy (xem _KillProcessTree).
+            Local $iConfirm = MsgBox(4 + 32 + 256, _T("Cancel"), $sConfirmMsg)
+            If $iConfirm = 6 Then
                 _KillProcessTree($iPid)
                 If $sWatchDir <> "" Then _DeleteNewFiles($sWatchDir, $sFilesBefore)
                 _DLSound_Stop()
                 Return False
             EndIf
-            ; IDNO: tiếp tục tải, không hủy
         EndIf
         Sleep(150)
     WEnd
 
+    _LogProcErr("download", $sDlErr & StderrRead($iPid))
     If $idProgress <> -1 Then GUICtrlSetData($idProgress, 100)
     If $idLabel <> -1 Then GUICtrlSetData($idLabel, _T("Done!"))
     Return True
 EndFunc
 
-; Hộp thoại tiến trình dùng chung cho các tác vụ chạy nền (Video Transcript, Download...).
-; Hiển thị một cửa sổ riêng có nhãn + thanh tiến trình + nút Hủy, thay vì để lại
-; giao diện bị vô hiệu hóa/trống rỗng hoặc chạy ẩn một cửa sổ console.
-; Khi người dùng bấm Hủy sẽ có hộp thoại xác nhận; nếu chọn Yes và có truyền
-; $sWatchDir, các file tải dở (*.part, *.ytdl) trong thư mục đó sẽ bị xóa.
-; Trả về True nếu tiến trình chạy xong, False nếu người dùng hủy (đã xác nhận).
 Func _RunTaskWithProgressDialog($sCmd, $sTitle, $sLabel, ByRef $sStdOut, ByRef $sStdErr, $hParent = 0, $sWatchDir = "", $bDownloadSound = False)
     Local $hGui
     If $hParent <> 0 And IsHWnd($hParent) Then
@@ -1991,13 +1973,13 @@ Func _RunTaskWithProgressDialog($sCmd, $sTitle, $sLabel, ByRef $sStdOut, ByRef $
     _AllowUIPI($hGui)
 
     Local $sFilesBefore = ""
-    If $sWatchDir <> "" Then $sFilesBefore = _ListFilesRecursive($sWatchDir) ; "Trước ảnh" để biết file nào mới sinh ra
+    If $sWatchDir <> "" Then $sFilesBefore = _ListFilesRecursive($sWatchDir)
 
     Local $iPid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
     Local $iStart = TimerInit()
     Local $bCancelled = False
     If $bDownloadSound Then _DLSound_Start()
-    Local $bRealPct = ($sWatchDir <> "") ; có $sWatchDir = tác vụ tải xuống -> dùng % thật của yt-dlp
+    Local $bRealPct = ($sWatchDir <> "")
     Local $aProg = _DL_NewProgressState()
     Local $iShownPct = 0
     Local $sLastSt = ""
@@ -2012,16 +1994,14 @@ Func _RunTaskWithProgressDialog($sCmd, $sTitle, $sLabel, ByRef $sStdOut, ByRef $
         If $bRealPct Then
             $iNewPct = _DL_FeedProgress($aProg, $sNewOut)
         Else
-            ; Tác vụ không có % thật (transcript, lyrics...): tiến dần về ~95%, tuyệt đối không quay về 0
             $iNewPct = Int(95 * (1 - Exp(-TimerDiff($iStart) / 15000)))
         EndIf
-        If $iNewPct > $iShownPct Then ; chỉ tăng, không bao giờ lùi
+        If $iNewPct > $iShownPct Then
             $iShownPct = $iNewPct
             GUICtrlSetData($idProgress, $iShownPct)
         EndIf
         Local $sNewSt
         If $bRealPct Then
-            ; Tác vụ tải xuống: hiện thời gian đã trôi qua + thời gian còn lại (ước tính theo tiến độ thật)
             $sNewSt = _DL_TimeStatusText($iStart, $aProg)
         Else
             $sNewSt = _TF("{1}s", Int(TimerDiff($iStart) / 1000))
@@ -2035,17 +2015,13 @@ Func _RunTaskWithProgressDialog($sCmd, $sTitle, $sLabel, ByRef $sStdOut, ByRef $
         If $iMsg = $GUI_EVENT_CLOSE Or $iMsg = $idCancel Or $iMsg = $hDummyEscTask Then
             Local $sConfirmMsg = _T("Are you sure you want to cancel?")
             If $sWatchDir <> "" Then $sConfirmMsg &= @CRLF & @CRLF & _T("The file currently being downloaded will be deleted.")
-            Local $iConfirm = MsgBox(4 + 32 + 256, _T("Cancel"), $sConfirmMsg, 0, $hGui) ; Yes/No, question icon, default = Yes
-            If $iConfirm = 6 Then ; IDYES
-                ; Diệt cả cây tiến trình (yt-dlp + ffmpeg con nếu có) và đợi thoát hẳn
-                ; trước khi xóa file, để tránh trường hợp ffmpeg con vẫn sống sót và
-                ; tiếp tục ghi vào file .mp3/... sau khi đã hủy (xem _KillProcessTree).
+            Local $iConfirm = MsgBox(4 + 32 + 256, _T("Cancel"), $sConfirmMsg, 0, $hGui)
+            If $iConfirm = 6 Then
                 _KillProcessTree($iPid)
                 If $sWatchDir <> "" Then _DeleteNewFiles($sWatchDir, $sFilesBefore)
                 $bCancelled = True
                 ExitLoop
             EndIf
-            ; IDNO: tiếp tục chạy, không hủy
         EndIf
         Sleep(150)
     WEnd
@@ -2064,9 +2040,6 @@ Func _RunTaskWithProgressDialog($sCmd, $sTitle, $sLabel, ByRef $sStdOut, ByRef $
     Return Not $bCancelled
 EndFunc
 
-; Trả về mảng các file MỚI xuất hiện trong $sDir kể từ lúc chụp "trước ảnh" $sFilesBefore
-; (lấy từ _ListFilesRecursive), chỉ tính các định dạng Download tạo ra (bỏ *.part/*.ytdl).
-; Mảng được sắp theo thứ tự bảng chữ cái; mảng rỗng (UBound = 0) nếu không có file mới.
 Func _GetNewDownloadedFiles($sDir, $sFilesBefore)
     Local $aResult[0]
     Local $aAfter = StringSplit(_ListFilesRecursive($sDir), "|", 2)
@@ -2089,10 +2062,6 @@ Func _GetNewDownloadedFiles($sDir, $sFilesBefore)
     Return $aResult
 EndFunc
 
-; Hộp thoại "Tải xuống hoàn tất" dùng chung cho mọi luồng tải xuống.
-;  - Play: làm theo lựa chọn trong Settings > Player > "Play button action".
-;  - Open Download Folder: mở Explorer tại nơi chứa file vừa tải (chọn sẵn file đó).
-; $aFiles là mảng file mới vừa tải (từ _GetNewDownloadedFiles), có thể rỗng.
 Func _ShowDownloadCompleteDialog($sFolder, $aFiles, $sTitle = "Download Complete", $sMsg = "Download Complete!")
     Local $hDlg = GUICreate(_T($sTitle), 340, 200, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU), $WS_EX_TOPMOST)
     GUISetBkColor($COLOR_BLUE, $hDlg)
@@ -2131,26 +2100,21 @@ Func _ShowDownloadCompleteDialog($sFolder, $aFiles, $sTitle = "Download Complete
     GUIDelete($hDlg)
 EndFunc
 
-; Thực hiện hành động của nút Play theo $g_iPlayAction.
 Func _PlayDownloadedFiles($aFiles, $hDlg)
     If UBound($aFiles) = 0 Then
-        MsgBox(48, _T("Play"), _T("Could not find the downloaded file to play."), 0, $hDlg)
+        _MsgLog(48, _T("Play"), _T("Could not find the downloaded file to play."), 0, $hDlg)
         Return
     EndIf
 
-    ; Giao diện Playing đang mở (hộp thoại tải xuống được mở từ trình phát online):
-    ; không thể mở thêm một trình phát lồng bên trong, nên dùng trình phát của máy tính.
     If $g_iPlayAction <> 1 Or IsHWnd($hPlayGui) Then
         ShellExecute($aFiles[0])
         Return
     EndIf
 
-    ; Trình phát mặc định của ứng dụng: kích hoạt giao diện Playing của "Listen to Audio File"
     GUISetState(@SW_HIDE, $hDlg)
     If UBound($aFiles) = 1 Then
         _PlayLocalAudioFile($aFiles[0])
     Else
-        ; Tải nhiều file (playlist/collection): phát như một danh sách, có phím n/b
         ReDim $g_aLocalPlaylist[UBound($aFiles)]
         For $i = 0 To UBound($aFiles) - 1
             $g_aLocalPlaylist[$i] = $aFiles[$i]
@@ -2163,9 +2127,6 @@ Func _PlayDownloadedFiles($aFiles, $hDlg)
     WinActivate($hDlg)
 EndFunc
 
-; Chụp danh sách toàn bộ file (mọi định dạng, đệ quy) hiện có trong $sDir tại một
-; thời điểm, dùng làm "trước ảnh" để so sánh sau này. Trả về chuỗi các đường dẫn
-; đầy đủ, mỗi đường dẫn kết thúc bằng "|".
 Func _ListFilesRecursive($sDir, $iDepth = 0)
     Local $sList = ""
     If $iDepth > 6 Or Not FileExists($sDir) Then Return $sList
@@ -2191,13 +2152,6 @@ Func _ListFilesRecursive($sDir, $iDepth = 0)
     Return $sList
 EndFunc
 
-; So sánh với "trước ảnh" $sFilesBefore (lấy từ _ListFilesRecursive) và xóa các file MỚI
-; xuất hiện trong $sDir kể từ lúc chụp, CHỈ khi đó là định dạng mà tính năng Download
-; thực sự hỗ trợ/tạo ra (xem $g_sDownloadSupportedExts: mp3, wav, m4a, ogg, mp4, webm,
-; cùng file dở dang *.part/*.ytdl của yt-dlp). File có định dạng khác (không phải do lần
-; tải vừa bị hủy sinh ra) sẽ không bị đụng tới, tránh xóa nhầm file người dùng tự thêm vào
-; thư mục trong lúc tải. Các file đã có từ trước (những lần tải trước đó đã hoàn tất)
-; cũng không bị đụng tới.
 Func _DeleteNewFiles($sDir, $sFilesBefore, $iDepth = 0)
     If $iDepth > 6 Or Not FileExists($sDir) Then Return
     If $iDepth = 0 Then
@@ -2220,7 +2174,7 @@ Func _DeleteNewFiles($sDir, $sFilesBefore, $iDepth = 0)
                 If IsArray($aExtMatch) Then
                     Local $sExt = "." & StringLower($aExtMatch[0])
                     If StringInStr($g_sDownloadSupportedExts, $sExt & ";") Then
-                        _DeleteWithRetry($sFull) ; File mới, đúng định dạng Download hỗ trợ -> xóa
+                        _DeleteWithRetry($sFull)
                     EndIf
                 EndIf
             EndIf
@@ -2229,12 +2183,9 @@ Func _DeleteNewFiles($sDir, $sFilesBefore, $iDepth = 0)
     FileClose($hSearch)
 EndFunc
 
-; Xóa theo $sPattern (đường dẫn cụ thể hoặc có ký tự đại diện), thử lại tối đa
-; ~2 giây nếu file vẫn còn tồn tại (trường hợp handle chưa được hệ điều hành
-; giải phóng ngay sau khi kill tiến trình).
 Func _DeleteWithRetry($sPattern)
     Local $i = 0
-    While $i < 16 ; ~4 giây - đủ thời gian để Windows nhả khóa file sau khi taskkill diệt tiến trình
+    While $i < 16
         FileDelete($sPattern)
         If Not _AnyFileMatches($sPattern) Then Return
         Sleep(250)
@@ -2250,7 +2201,7 @@ Func _AnyFileMatches($sPattern)
 EndFunc
 
 Func _ShowDownloader()
-    $g_hGuiDL = GUICreate(_T("Video Downloader"), 400, 380)
+    $g_hGuiDL = GUICreate(_T("Video Downloader"), 400, 405)
     GUISetBkColor($COLOR_BLUE)
 
     $g_hTabDL = GUICtrlCreateTab(10, 10, 380, 40)
@@ -2265,7 +2216,7 @@ Func _ShowDownloader()
         GUICtrlSetTip(-1, _TF("Enter the {1} track/video URL here", $aTabNames[$i]))
         _AllowUIPI($g_aInpLinks[$i])
     Next
-    GUICtrlCreateTabItem("") ; end tab
+    GUICtrlCreateTabItem("")
 
     Local $clip = ClipGet()
     Local $iDetectedTab = -1
@@ -2304,13 +2255,16 @@ Func _ShowDownloader()
     GUICtrlSetData(-1, _TL("No numbering|No numbering and create subdirectory|Numbering|Numbering and create subdirectory"), _T("No numbering"))
     GUICtrlSetState(-1, $GUI_DISABLE)
 
-    $btn_start_dl = GUICtrlCreateButton(_T("Download (Alt+D)"), 10, 230, 255, 40)
-    Local $btn_close = GUICtrlCreateButton(_T("Cancel"), 275, 230, 115, 40) ; Cancel sits next to Download and closes this window
-    $openbtn = GUICtrlCreateButton(_T("Open Download Folder (Alt+O)"), 10, 280, 380, 30)
-
-    Local $lbl_dl_status = GUICtrlCreateLabel("", 10, 325, 380, 16)
+    Local $chk_split_chapters = GUICtrlCreateCheckbox(_T("Split into chapters (one file per chapter)"), 10, 230, 380, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $prog_dl = GUICtrlCreateProgress(10, 345, 380, 20)
+
+    $btn_start_dl = GUICtrlCreateButton(_T("Download (Alt+D)"), 10, 255, 255, 40)
+    Local $btn_close = GUICtrlCreateButton(_T("Cancel"), 275, 255, 115, 40)
+    $openbtn = GUICtrlCreateButton(_T("Open Download Folder (Alt+O)"), 10, 305, 380, 30)
+
+    Local $lbl_dl_status = GUICtrlCreateLabel("", 10, 350, 380, 16)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $prog_dl = GUICtrlCreateProgress(10, 370, 380, 20)
 
     Local $hDummyEscDL = GUICtrlCreateDummy()
     $g_hDummyNextDL = GUICtrlCreateDummy()
@@ -2380,11 +2334,11 @@ Func _ShowDownloader()
                 Local $iCurTab = _GUICtrlTab_GetCurSel(GUICtrlGetHandle($g_hTabDL))
                 Local $url = GUICtrlRead($g_aInpLinks[$iCurTab])
                 If $url = "" Then
-                    MsgBox(16, _T("Error"), _T("Please enter the URL!"))
+                    _MsgLog(16, _T("Error"), _T("Please enter the URL!"))
                 Else
                     If Not _IsUrlMatchTab($url, $iCurTab) Then
                         Local $sTabName = _GUICtrlTab_GetItemText(GUICtrlGetHandle($g_hTabDL), $iCurTab)
-                        MsgBox(16, _T("Error"), _TF("The current link is not supported in the {1} tab. Please switch to the correct tab or use a valid link.", $sTabName))
+                        _MsgLog(16, _T("Error"), _TF("The current link is not supported in the {1} tab. Please switch to the correct tab or use a valid link.", $sTabName))
                         ContinueLoop
                     EndIf
 
@@ -2410,6 +2364,10 @@ Func _ShowDownloader()
                 $sFmt &= " --audio-quality " & $iKbps & "k"
             EndIf
 
+                    If GUICtrlRead($chk_split_chapters) = $GUI_CHECKED Then
+                        $sFmt &= " --split-chapters -o ""chapter:%(section_number)02d - %(section_title)s.%(ext)s"""
+                    EndIf
+
                     Local $sExtraArgs = ""
                     If StringInStr($url, "watch?v=") And StringInStr($url, "list=") Then
                         $sExtraArgs = " --no-playlist"
@@ -2427,7 +2385,7 @@ Func _ShowDownloader()
                         EndIf
                     EndIf
 
-                    _AppSoundPlay(@ScriptDir & "\sounds\download-started.wav") ; Âm thanh báo bắt đầu tải
+                    _AppSoundPlay(@ScriptDir & "\sounds\download-started.wav")
                     GUICtrlSetState($btn_start_dl, $GUI_DISABLE)
                     Local $sFinalDownloadPath = $g_sDownloadPath
                     If StringStripWS($sFinalDownloadPath, 3) = "" Then $sFinalDownloadPath = @ScriptDir & "\download"
@@ -2489,7 +2447,7 @@ Func _ShowPlayer()
             Case $play_btn
                 Local $input_text = GUICtrlRead($linkedit)
                 If $input_text = "" Then
-                    MsgBox(16, _T("Error"), _T("Please enter the video link!"))
+                    _MsgLog(16, _T("Error"), _T("Please enter the video link!"))
                 Else
                     playmedia($input_text)
                 EndIf
@@ -2497,7 +2455,7 @@ Func _ShowPlayer()
             Case $audio_play_btn
                 Local $input_text = GUICtrlRead($linkedit)
                 If $input_text = "" Then
-                    MsgBox(16, _T("Error"), _T("Please enter the video link!"))
+                    _MsgLog(16, _T("Error"), _T("Please enter the video link!"))
                 Else
                     playaudio($input_text)
                 EndIf
@@ -2505,7 +2463,7 @@ Func _ShowPlayer()
             Case $online_play_btn
                 Local $input_text = GUICtrlRead($linkedit)
                 If $input_text = "" Then
-                    MsgBox(16, _T("Error"), _T("Please enter the video link!"))
+                    _MsgLog(16, _T("Error"), _T("Please enter the video link!"))
                 Else
                     online_play($input_text)
                 EndIf
@@ -2514,17 +2472,12 @@ Func _ShowPlayer()
     WEnd
 EndFunc
 
-; Lấy transcript qua tiện ích Python đã đóng gói. yt-dlp tải phụ đề do tác giả
-; cung cấp hoặc phụ đề tự động, ưu tiên tiếng Việt rồi tiếng Anh.
 Func _ShowYoutubeTranscript($sUrl, $hParent)
     If Not FileExists($YT_TRANSCRIPT_EXE) Then
-        MsgBox(16, _T("Transcript unavailable"), _TF("Missing file youtube_transcript.exe.\n\nPlease download or reinstall the application to restore it."), 0, $hParent)
+        _MsgLog(16, _T("Transcript unavailable"), _TF("Missing file youtube_transcript.exe.\n\nPlease download or reinstall the application to restore it."), 0, $hParent)
         Return
     EndIf
 
-    ; One dialog with two choices (with timestamps / text only) and Close. The transcript is downloaded
-    ; once (the first time a choice is made); the dialog comes back after the text window is closed,
-    ; so the other style can be opened without downloading again.
     Local $sRaw = ""
     While 1
         Local $iMode = _Transcript_ChooseMode($hParent)
@@ -2541,7 +2494,6 @@ Func _ShowYoutubeTranscript($sUrl, $hParent)
     WEnd
 EndFunc
 
-; Returns 1 = with timestamps, 2 = text only, 0 = close
 Func _Transcript_ChooseMode($hParent)
     Local $hChoose
     If $hParent <> 0 And IsHWnd($hParent) Then
@@ -2582,13 +2534,10 @@ Func _Transcript_ChooseMode($hParent)
     Return $iResult
 EndFunc
 
-; Removes the [hh:mm:ss] marks at the start of every line (the program youtube_transcript.exe
-; always writes them; the text-only view is made here).
 Func _Transcript_StripTimes($sText)
     Return StringRegExpReplace($sText, "(?m)^[ \t]*\[\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\][ \t]*", "")
 EndFunc
 
-; Downloads the transcript with timestamps. Returns the text, or "" when cancelled / not available.
 Func _Transcript_Fetch($sUrl, $hParent)
     Local $sOutput = @TempDir & "\VDHTranscript_" & @AutoItPID & "_" & TimerInit() & ".txt"
     Local $sSafeUrl = StringReplace($sUrl, '"', "")
@@ -2603,7 +2552,7 @@ Func _Transcript_Fetch($sUrl, $hParent)
 
     If Not FileExists($sOutput) Then
         If $sError = "" Then $sError = _T("The video may not have captions or auto-generated captions.")
-        MsgBox(16, _T("Transcript unavailable"), $sError, 0, $hParent)
+        _MsgLog(16, _T("Transcript unavailable"), $sError, 0, $hParent)
         Return ""
     EndIf
 
@@ -2612,7 +2561,7 @@ Func _Transcript_Fetch($sUrl, $hParent)
     FileClose($hFile)
     FileDelete($sOutput)
     If $sTranscript = "" Then
-        MsgBox(16, _T("Transcript unavailable"), _T("No readable caption text was returned."), 0, $hParent)
+        _MsgLog(16, _T("Transcript unavailable"), _T("No readable caption text was returned."), 0, $hParent)
         Return ""
     EndIf
     Return $sTranscript
@@ -2625,7 +2574,7 @@ Func _Transcript_ShowWindow($sTranscript, $hParent)
     Local $edtTranscript = GUICtrlCreateEdit($sTranscript, 12, 38, 675, 450, BitOR($ES_MULTILINE, $ES_AUTOVSCROLL, $ES_READONLY, $WS_VSCROLL, $WS_TABSTOP))
     GUICtrlSetFont($edtTranscript, 11)
     GUICtrlSetState($edtTranscript, $GUI_SHOW)
-    _GUICtrlEdit_SetLimitText($edtTranscript, 0) ; no 32,000 character limit: long transcripts must not be cut
+    _GUICtrlEdit_SetLimitText($edtTranscript, 0)
     Local $btnCopy = GUICtrlCreateButton(_T("Copy transcript"), 180, 505, 160, 32)
     Local $btnClose = GUICtrlCreateButton(_T("Close"), 360, 505, 160, 32)
     GUISetState(@SW_SHOW, $hTranscript)
@@ -2642,20 +2591,11 @@ Func _Transcript_ShowWindow($sTranscript, $hParent)
     WEnd
 EndFunc
 
-; ===========================================================================
-; VIEW LYRICS
-; Finds the lyrics of the selected / playing video with lib\lyrics.exe (built from
-; lyrics.py) and shows them in a read-only window with "Copy lyrics" and "Close" buttons.
-; ===========================================================================
-
-; Turns a YouTube title into a clean search phrase (removes "(Official MV)", [HD], #tags ...)
 Func _Lyrics_CleanTitle($sTitle)
     Local $s = $sTitle
-    $s = StringRegExpReplace($s, "(?i)\.(mp3|m4a|wav|flac|ogg|opus|aac|wma|mp4|webm|mka)$", "") ; file extension (local files)
+    $s = StringRegExpReplace($s, "(?i)\.(mp3|m4a|wav|flac|ogg|opus|aac|wma|mp4|webm|mka)$", "")
     $s = StringReplace($s, "_", " ")
-    $s = StringRegExpReplace($s, "^\s*\d{1,3}\s*[.\-)]\s+", "")                              ; track number: "01 - ", "02. "
-    ; Pipes: "Artist - Song | Official MV" -> keep "Artist - Song";
-    ;        "Artist | Song | Official MV" -> keep "Artist Song" (the 2nd part is the song name)
+    $s = StringRegExpReplace($s, "^\s*\d{1,3}\s*[.\-)]\s+", "")
     $s = StringReplace($s, ChrW(0xFF5C), "|")
     If StringInStr($s, "|") Then
         Local $aPipeParts = StringSplit($s, "|", 2)
@@ -2665,37 +2605,33 @@ Func _Lyrics_CleanTitle($sTitle)
             $s = $aPipeParts[0] & " " & $aPipeParts[1]
         EndIf
     EndIf
-    $s = StringRegExpReplace($s, "\([^)]*\)|\[[^\]]*\]|\{[^}]*\}|\x{3010}[^\x{3011}]*\x{3011}", " ") ; (..) [..] {..}
-    $s = StringRegExpReplace($s, "#\S+", " ")                                            ; hashtags
-    $s = StringRegExpReplace($s, "(?i)l\x{1EDD}i\s+b\x{E0}i\s+h\x{E1}t", " ")            ; Vietnamese "loi bai hat"
+    $s = StringRegExpReplace($s, "\([^)]*\)|\[[^\]]*\]|\{[^}]*\}|\x{3010}[^\x{3011}]*\x{3011}", " ")
+    $s = StringRegExpReplace($s, "#\S+", " ")
+    $s = StringRegExpReplace($s, "(?i)l\x{1EDD}i\s+b\x{E0}i\s+h\x{E1}t", " ")
     $s = StringRegExpReplace($s, "(?i)\b(official|music video|lyric video|lyrics|lyric|audio|video|mv|karaoke|visualizer|hd|4k|1080p)\b", " ")
-    $s = StringRegExpReplace($s, "[\x{2013}\x{2014}]", "-")                              ; en/em dash -> hyphen
+    $s = StringRegExpReplace($s, "[\x{2013}\x{2014}]", "-")
     $s = StringRegExpReplace($s, "\s+", " ")
     $s = StringRegExpReplace($s, "^[\s\-:,.]+|[\s\-:,.]+$", "")
     Return $s
 EndFunc
 
-; Main entry point: runs lib\lyrics.exe (built from lyrics.py) to find the lyrics of the song,
-; then shows them in a read-only window with "Copy lyrics" and "Close" buttons.
 Func _ShowSongLyrics($sTitle, $hParent = 0, $sID = "")
     If Not FileExists($LYRICS_EXE_PATH) Then
-        MsgBox(16, _T("View lyrics"), _TF("Missing file lyrics.exe.\n\nPlease download or reinstall the application to restore it."), 0, $hParent)
+        _MsgLog(16, _T("View lyrics"), _TF("Missing file lyrics.exe.\n\nPlease download or reinstall the application to restore it."), 0, $hParent)
         Return
     EndIf
 
     Local $sQuery = _Lyrics_CleanTitle($sTitle)
     Local $sSafeID = StringRegExpReplace($sID, "[^A-Za-z0-9_\-]", "")
     If $sQuery = "" And $sSafeID = "" Then
-        MsgBox(48, _T("View lyrics"), _T("Could not work out a song name from this title."), 0, $hParent)
+        _MsgLog(48, _T("View lyrics"), _T("Could not work out a song name from this title."), 0, $hParent)
         Return
     EndIf
-    Local $sSafeQuery = StringRegExpReplace($sQuery, '["\\]', "") ; quotes / backslashes would break the command line
+    Local $sSafeQuery = StringRegExpReplace($sQuery, '["\\]', "")
 
     Local $sOutput = @TempDir & "\VDHLyrics_" & @AutoItPID & "_" & Int(TimerInit()) & "_" & Random(1000, 9999, 1) & ".txt"
     FileDelete($sOutput)
 
-    ; lyrics.py uses argparse: a value that starts with "-" (a YouTube id can!) is mistaken for an
-    ; option when passed as a separate argument, so every value is passed as --name=value.
     Local $sCmd = '"' & $LYRICS_EXE_PATH & '"'
     If $sSafeID <> "" Then $sCmd &= ' --id=' & $sSafeID
     If $sSafeQuery <> "" Then $sCmd &= ' --query="' & $sSafeQuery & '"'
@@ -2706,13 +2642,11 @@ Func _ShowSongLyrics($sTitle, $hParent = 0, $sID = "")
     If Not $bDone Then
         ProcessClose("lyrics.exe")
         FileDelete($sOutput)
-        Return ; cancelled by the user
+        Return
     EndIf
 
     Local $sRaw = ""
     If FileExists($sOutput) Then
-        ; lyrics.py writes UTF-8 without BOM: flag 256 is required, otherwise AutoIt reads the file
-        ; as ANSI and every Vietnamese / non-ASCII character comes out garbled.
         Local $hFile = FileOpen($sOutput, $FO_READ + 256)
         If $hFile <> -1 Then
             $sRaw = FileRead($hFile)
@@ -2721,7 +2655,6 @@ Func _ShowSongLyrics($sTitle, $hParent = 0, $sID = "")
         FileDelete($sOutput)
     EndIf
 
-    ; first line may be "#HEADING: Track - Artist", the rest is the lyrics text
     Local $sHeading = _T("Lyrics")
     Local $sLyrics = $sRaw
     If StringLeft($sRaw, 9) = "#HEADING:" Then
@@ -2732,11 +2665,11 @@ Func _ShowSongLyrics($sTitle, $hParent = 0, $sID = "")
         EndIf
     EndIf
     $sLyrics = StringReplace($sLyrics, @CRLF, @LF)
-    $sLyrics = StringReplace($sLyrics, @LF, @CRLF) ; the Edit control needs CRLF line breaks
+    $sLyrics = StringReplace($sLyrics, @LF, @CRLF)
 
     If StringStripWS($sLyrics, 8) = "" Then
         If $sRaw = "" And $sError <> "" And Not StringInStr($sError, "NOT_FOUND") Then
-            MsgBox(16, _T("View lyrics"), _TF("Could not get the lyrics.\n\nDetails: {1}", StringStripWS($sError, 7)), 0, $hParent)
+            _MsgLog(16, _T("View lyrics"), _TF("Could not get the lyrics.\n\nDetails: {1}", StringStripWS($sError, 7)), 0, $hParent)
         Else
             Local $sShown = $sQuery
             If $sShown = "" Then $sShown = $sTitle
@@ -2747,13 +2680,12 @@ Func _ShowSongLyrics($sTitle, $hParent = 0, $sID = "")
         Return
     EndIf
 
-    ; --- lyrics window ---
     Local $hLyrics = GUICreate(_T("View lyrics"), 700, 560, -1, -1, -1, -1, $hParent)
     GUISetBkColor(0xFFFFFF, $hLyrics)
     GUICtrlCreateLabel($sHeading, 12, 12, 675, 20)
     Local $edtLyrics = GUICtrlCreateEdit("", 12, 38, 675, 450, BitOR($ES_MULTILINE, $ES_AUTOVSCROLL, $ES_READONLY, $WS_VSCROLL, $WS_TABSTOP))
     GUICtrlSetFont($edtLyrics, 11)
-    _GUICtrlEdit_SetLimitText($edtLyrics, 0) ; lift the default ~32K limit BEFORE filling the text
+    _GUICtrlEdit_SetLimitText($edtLyrics, 0)
     GUICtrlSetData($edtLyrics, $sLyrics)
     Local $btnCopy = GUICtrlCreateButton(_T("Copy lyrics"), 180, 505, 160, 32)
     Local $btnClose = GUICtrlCreateButton(_T("Close"), 360, 505, 160, 32)
@@ -2763,7 +2695,7 @@ Func _ShowSongLyrics($sTitle, $hParent = 0, $sID = "")
     GUISetState(@SW_SHOW, $hLyrics)
     _AllowUIPI($hLyrics)
     GUICtrlSetState($edtLyrics, $GUI_FOCUS)
-    _GUICtrlEdit_SetSel($edtLyrics, 0, 0) ; cursor at the start, nothing pre-selected
+    _GUICtrlEdit_SetSel($edtLyrics, 0, 0)
 
     While 1
         Local $iMsg = _GuiMsg($hLyrics)
@@ -2781,9 +2713,8 @@ EndFunc
 Func _SearchEditProc($hWnd, $iMsg, $wParam, $lParam)
     Local $aRet = DllCall("user32.dll", "lresult", "CallWindowProcW", "ptr", $g_pOldSearchEditProc, "hwnd", $hWnd, "uint", $iMsg, "wparam", $wParam, "lparam", $lParam)
 
-    If $iMsg = 0x0100 Then ; WM_KEYDOWN
+    If $iMsg = 0x0100 Then
         If BitAND($lParam, 0x40000000) = 0 Then
-            ; Chỉ phát nếu phím khác phím cũ HOẶC quá 50ms kể từ lần phát cuối
             If $wParam <> $g_iLastVkCode Or TimerDiff($g_iLastHookTime) > 50 Then
                 $g_iLastVkCode = $wParam
                 $g_iLastHookTime = TimerInit()
@@ -2806,10 +2737,9 @@ Func _ShowSearch()
     GUICtrlSetColor(-1, 0xFFFFFF)
     $inp_search = GUICtrlCreateInput("", 100, 12, 210, 20)
 
-    ; Subclass search input for typing sounds
     Local $hEdit = GUICtrlGetHandle($inp_search)
     $g_hSearchEditCallback = DllCallbackRegister("_SearchEditProc", "lresult", "hwnd;uint;wparam;lparam")
-    Local $aRet = DllCall("user32.dll", "ptr", "SetWindowLong" & (@AutoItX64 ? "Ptr" : "") & "W", "hwnd", $hEdit, "int", -4, "ptr", DllCallbackGetPtr($g_hSearchEditCallback)) ; -4 = GWL_WNDPROC
+    Local $aRet = DllCall("user32.dll", "ptr", "SetWindowLong" & (@AutoItX64 ? "Ptr" : "") & "W", "hwnd", $hEdit, "int", -4, "ptr", DllCallbackGetPtr($g_hSearchEditCallback))
     $g_pOldSearchEditProc = $aRet[0]
 
     GUICtrlCreateLabel(_T("Filter:"), 10, 50, 80, 20)
@@ -2857,14 +2787,12 @@ Func _ShowSearch()
 
             Case $btn_voice_search
                 If FileExists($VOICE_SEARCH_EXE_PATH) Then
-                    ; Phát âm thanh và hệ thống voice search được gọi chạy cùng lúc
                     _AppSoundPlay(@ScriptDir & "\sounds\start_voice_search.wav")
                     Local $pid = Run('"' & $VOICE_SEARCH_EXE_PATH & '"', @ScriptDir & "\lib", @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
                     If @error Then
-                        MsgBox(16, _T("Error"), _TF("Failed to start voice_search.exe. Error code: {1}", @error))
+                        _MsgLog(16, _T("Error"), _TF("Failed to start voice_search.exe. Error code: {1}", @error))
                         ContinueLoop
                     EndIf
-                    ; ControlFocus($hCurrentSubGui, "", $inp_search)
                     GUICtrlSetState($btn_voice_search, $GUI_DISABLE)
                     Local $bBinaryOutput = Binary("")
                     While ProcessExists($pid)
@@ -2876,12 +2804,10 @@ Func _ShowSearch()
                     $bBinaryOutput &= StdoutRead($pid, False, True)
                     $bBinaryOutput &= StderrRead($pid, False, True)
 
-                    ; Âm thanh kết thúc tìm kiếm
                     _AppSoundPlay(@ScriptDir & "\sounds\stop_voice_search.wav")
 
                     Local $sFullOutput = BinaryToString($bBinaryOutput, 4)
 
-                    ; Common encoding fixes if StdoutRead still catches broken UTF-8 as ANSI
                     If StringInStr($sFullOutput, "vÃ´ hiá»‡u hÃ³a") Then
                         $sFullOutput = StringReplace($sFullOutput, "vÃ´ hiá»‡u hÃ³a", "vô hiệu hóa")
                     EndIf
@@ -2911,7 +2837,6 @@ Func _ShowSearch()
                         EndIf
                     ElseIf $sResult <> "" Then
                         GUICtrlSetData($inp_search, $sResult)
-                        ; ControlFocus($hCurrentSubGui, "", $inp_search)
 
                         If $g_bVoiceAutoSearch Then
                             $sCurrentKeyword = $sResult
@@ -2933,7 +2858,7 @@ Func _ShowSearch()
                     EndIf
                     GUICtrlSetState($btn_voice_search, $GUI_ENABLE)
                 Else
-                    MsgBox(16, _T("Error"), _T("voice_search.exe not found in lib folder!"))
+                    _MsgLog(16, _T("Error"), _T("voice_search.exe not found in lib folder!"))
                 EndIf
 
             Case $btn_search_go
@@ -2943,7 +2868,7 @@ Func _ShowSearch()
                 IniWrite($CONFIG_FILE, "Settings", "SearchSource", $g_sSearchSource)
                 IniWrite($CONFIG_FILE, "Settings", "SearchFilter", $g_sSearchFilter)
                 If $sCurrentKeyword = "" Then
-                    MsgBox(16, _T("Error"), _T("Please enter a keyword to search!"))
+                    _MsgLog(16, _T("Error"), _T("Please enter a keyword to search!"))
                 Else
                     _AddSearchHistory($sCurrentKeyword)
                     Local $sRes = _ShowSearchResultsWindow($sCurrentKeyword, $g_sSearchFilter)
@@ -2969,7 +2894,7 @@ EndFunc
 
 Func _AddSearchHistory($sKeyword)
     If $sKeyword = "" Then Return
-    If Not $g_bSaveSearchHistory Then Return ; Người dùng đã tắt lưu lịch sử tìm kiếm
+    If Not $g_bSaveSearchHistory Then Return
 
     Local $sContent = ""
     If FileExists($SEARCH_HISTORY_FILE) Then
@@ -3009,49 +2934,59 @@ Func _ShowSearchHistoryWindow()
     Local $btn_clear = GUICtrlCreateButton(_T("Clear All History"), 180, 370, 160, 30)
     Local $btn_back = GUICtrlCreateButton(_T("Go Back"), 10, 410, 330, 30)
 
+    Local $hDummyEnterSearchHist = GUICtrlCreateDummy()
+    Local $hDummyEscSearchHist = GUICtrlCreateDummy()
+    Local $aAccelSearchHist[2][2] = [["{ENTER}", $hDummyEnterSearchHist], ["{ESC}", $hDummyEscSearchHist]]
+    GUISetAccelerators($aAccelSearchHist, $hSearchHistoryGui)
+
     GUISetState(@SW_SHOW, $hSearchHistoryGui)
-    GUISetState(@SW_HIDE, $hCurrentSubGui) ; an cua so cha sau khi cua so moi da hien
+    GUISetState(@SW_HIDE, $hCurrentSubGui)
 
     _LoadSearchHistoryList($lst_hist)
     _GUICtrlListBox_SetCurSel($lst_hist, 0)
     ControlFocus($hSearchHistoryGui, "", $lst_hist)
 
-    Local $hDummyEnterSearchHist = GUICtrlCreateDummy()
-    Local $aAccelSearchHist[1][2] = [["{ENTER}", $hDummyEnterSearchHist]]
-    GUISetAccelerators($aAccelSearchHist, $hSearchHistoryGui)
-    Local $bEnterAccSH = True
+    Local $sPickedKeyword = ""
 
     While 1
-        _SyncEnterAccel($hSearchHistoryGui, $aAccelSearchHist, $lst_hist, $bEnterAccSH)
         Local $nMsg = _GuiMsg($hSearchHistoryGui)
+        Local $hFocusSH = 0
+
         If $nMsg = $hDummyEnterSearchHist Then
-            Local $aBtnSH[3] = [$btn_remove, $btn_clear, $btn_back]
-            Local $iBtnSH = _EnterFocusedButton($hSearchHistoryGui, $aBtnSH)
-            If $iBtnSH <> 0 Then $nMsg = $iBtnSH
+            $hFocusSH = ControlGetHandle($hSearchHistoryGui, "", ControlGetFocus($hSearchHistoryGui))
+            If $hFocusSH = GUICtrlGetHandle($btn_remove) Then
+                $nMsg = $btn_remove
+            ElseIf $hFocusSH = GUICtrlGetHandle($btn_clear) Then
+                $nMsg = $btn_clear
+            ElseIf $hFocusSH = GUICtrlGetHandle($btn_back) Then
+                $nMsg = $btn_back
+            Else
+                $sPickedKeyword = _SH_GetSelectedKeyword($lst_hist)
+            EndIf
+        ElseIf $nMsg = $lst_hist Then
+            If _SH_IsDoubleClick($lst_hist) Then $sPickedKeyword = _SH_GetSelectedKeyword($lst_hist)
+        EndIf
+
+        If $sPickedKeyword <> "" Then
+            GUIDelete($hSearchHistoryGui)
+            $hSearchHistoryGui = 0
+            $sCurrentKeyword = $sPickedKeyword
+            GUICtrlSetData($inp_search, $sCurrentKeyword)
+            _AddSearchHistory($sCurrentKeyword)
+            Local $sResSH = _ShowSearchResultsWindow($sCurrentKeyword, "No Filter")
+            If $sResSH = "RETURN_MAIN" Then Return "RETURN_MAIN"
+            GUISetState(@SW_SHOW, $hCurrentSubGui)
+            ControlFocus($hCurrentSubGui, "", $inp_search)
+            Return
         EndIf
 
         Switch $nMsg
-            Case $GUI_EVENT_CLOSE, $btn_back
+            Case $GUI_EVENT_CLOSE, $btn_back, $hDummyEscSearchHist
                 GUIDelete($hSearchHistoryGui)
+                $hSearchHistoryGui = 0
                 GUISetState(@SW_SHOW, $hCurrentSubGui)
-    ControlFocus($hCurrentSubGui, "", $inp_search)
+                ControlFocus($hCurrentSubGui, "", $inp_search)
                 Return
-
-            Case $hDummyEnterSearchHist
-                If ControlGetHandle($hSearchHistoryGui, "", ControlGetFocus($hSearchHistoryGui)) = GUICtrlGetHandle($lst_hist) Then
-                    Local $sSelected = _GUICtrlListBox_GetText($lst_hist, _GUICtrlListBox_GetCurSel($lst_hist))
-                    If $sSelected <> "" Then
-                        GUIDelete($hSearchHistoryGui)
-                        $hSearchHistoryGui = 0
-                        $sCurrentKeyword = $sSelected
-                        GUICtrlSetData($inp_search, $sCurrentKeyword)
-                        Local $sRes = _ShowSearchResultsWindow($sCurrentKeyword, "No Filter")
-                        If $sRes = "RETURN_MAIN" Then Return "RETURN_MAIN"
-                        GUISetState(@SW_SHOW, $hCurrentSubGui)
-    ControlFocus($hCurrentSubGui, "", $inp_search)
-                        Return
-                    EndIf
-                EndIf
 
             Case $btn_remove
                 Local $iIndex = _GUICtrlListBox_GetCurSel($lst_hist)
@@ -3059,6 +2994,8 @@ Func _ShowSearchHistoryWindow()
                     Local $sTxt = _GUICtrlListBox_GetText($lst_hist, $iIndex)
                     _RemoveSearchHistoryItem($sTxt)
                     _GUICtrlListBox_DeleteString($lst_hist, $iIndex)
+                    If $iIndex >= _GUICtrlListBox_GetCount($lst_hist) Then $iIndex = _GUICtrlListBox_GetCount($lst_hist) - 1
+                    If $iIndex >= 0 Then _GUICtrlListBox_SetCurSel($lst_hist, $iIndex)
                 EndIf
 
             Case $btn_clear
@@ -3068,6 +3005,26 @@ Func _ShowSearchHistoryWindow()
                 EndIf
         EndSwitch
     WEnd
+EndFunc
+
+Func _SH_GetSelectedKeyword($idList)
+    Local $iSel = _GUICtrlListBox_GetCurSel($idList)
+    If $iSel = -1 Then Return ""
+    Return StringStripWS(_GUICtrlListBox_GetText($idList, $iSel), 3)
+EndFunc
+
+Func _SH_IsDoubleClick($idList)
+    Local Static $iLastSel = -2, $hLastTimer = 0
+    Local $iSel = _GUICtrlListBox_GetCurSel($idList)
+    Local $bDouble = ($iSel <> -1 And $iSel = $iLastSel And $hLastTimer <> 0 And TimerDiff($hLastTimer) < 500)
+    If $bDouble Then
+        $iLastSel = -2
+        $hLastTimer = 0
+    Else
+        $iLastSel = $iSel
+        $hLastTimer = TimerInit()
+    EndIf
+    Return $bDouble
 EndFunc
 
 Func _LoadSearchHistoryList($hListCtrl)
@@ -3109,7 +3066,7 @@ EndFunc
 Func _SearchResults_WM_COMMAND($hWnd, $iMsg, $wParam, $lParam)
     Local $iID = BitAND($wParam, 0x0000FFFF)
     Local $iCode = BitShift($wParam, 16)
-    If $iID = $lst_results And $iCode = 1 Then ; 1 is LBN_SELCHANGE
+    If $iID = $lst_results And $iCode = 1 Then
         If $hDummyLoadMore <> 0 Then GUICtrlSendToDummy($hDummyLoadMore)
     EndIf
     Return $GUI_RUNDEFMSG
@@ -3129,21 +3086,21 @@ Func _ShowSearchResultsWindow($sKeyword, $sFilter = "No Filter")
     Local $hDummyHomeResults = GUICtrlCreateDummy()
     Local $hDummyEndResults = GUICtrlCreateDummy()
     Local $hDummyEscResults = GUICtrlCreateDummy()
-    Local $hDummyAppsResults = GUICtrlCreateDummy() ; DUMMY MỚI CHO MENU CHUỘT PHẢI
+    Local $hDummyAppsResults = GUICtrlCreateDummy()
     Local $aAccel[7][2] = [ _
         ["^{ENTER}", $hDummyAudio], _
         ["{ENTER}", $hDummyEnterResults], _
         ["{HOME}", $hDummyHomeResults], _
         ["{END}", $hDummyEndResults], _
         ["{ESC}", $hDummyEscResults], _
-        ["{APPSKEY}", $hDummyAppsResults], _ ; Phím Applications/Context Menu ĐÃ FIX LỖI TÊN PHÍM
-        ["+{F10}", $hDummyAppsResults] _  ; Phím Shift+F10
+        ["{APPSKEY}", $hDummyAppsResults], _
+        ["+{F10}", $hDummyAppsResults] _
     ]
     GUISetAccelerators($aAccel, $hResultsGui)
 
     $hDummyLoadMore = GUICtrlCreateDummy()
     GUISetState(@SW_SHOW, $hResultsGui)
-    GUISetState(@SW_HIDE, $hCurrentSubGui) ; an cua so cha sau khi cua so moi da hien
+    GUISetState(@SW_HIDE, $hCurrentSubGui)
     GUIRegisterMsg($WM_COMMAND, "_SearchResults_WM_COMMAND")
 
     _SearchYouTube($sKeyword, False)
@@ -3179,7 +3136,7 @@ Func _ShowSearchResultsWindow($sKeyword, $sFilter = "No Filter")
                         ElseIf $aSearchTypes[$iSel + 1] = "channel" Then
                             _ShowChannelVideos($aSearchIds[$iSel + 1], $aSearchTitles[$iSel + 1])
                         Else
-                            _PlayLoop($iSel, False) ; Video
+                            _PlayLoop($iSel, False)
                         EndIf
                     EndIf
                 ElseIf ControlGetHandle($hResultsGui, "", ControlGetFocus($hResultsGui)) = GUICtrlGetHandle($btn_return_main) Then
@@ -3202,7 +3159,7 @@ Func _ShowSearchResultsWindow($sKeyword, $sFilter = "No Filter")
                 _CheckAutoLoadMore()
             Case $hDummyAudio
                 If ControlGetHandle($hResultsGui, "", ControlGetFocus($hResultsGui)) = GUICtrlGetHandle($lst_results) Then
-                    _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), True) ; Ctrl+Enter = Play Audio
+                    _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), True)
                 EndIf
         EndSwitch
     WEnd
@@ -3258,14 +3215,12 @@ Func _SearchYouTube($sKeyword, $bAppend)
             $sSearchTarget = $sBaseUrl & '&sp=CAM%3D'
         Case "Rating"
             $sSearchTarget = $sBaseUrl & '&sp=CAE%3D'
-        Case Else ; No Filter
+        Case Else
             $sSearchTarget = "ytsearch" & $iEnd & ":" & $sKeyword
     EndSwitch
 
-    ; Version 3.3: other sources. SoundCloud = yt-dlp keyword search.
     If $g_sSearchSource = "SoundCloud" Then $sSearchTarget = "scsearch" & $iEnd & ":" & $sKeyword
 
-    ; Use JSON output to ensure all video metadata stays together
     Local $sParams = '--flat-playlist --print-json --playlist-start ' & $iStart & ' --playlist-end ' & $iEnd & ' --no-warnings --encoding utf-8 -- "' & $sSearchTarget & '"'
 
     Local $sFullCmd = $YT_DLP_EXE & ' ' & $sParams
@@ -3281,6 +3236,7 @@ Func _SearchYouTube($sKeyword, $bAppend)
     WEnd
     $bData &= StdoutRead($iPID, False, True)
     $sErr &= StderrRead($iPID)
+    _LogProcErr("_SearchYouTube", $sErr)
 
     Local $sOutput = BinaryToString($bData, 4)
 
@@ -3288,7 +3244,7 @@ Func _SearchYouTube($sKeyword, $bAppend)
         GUICtrlSetData($lst_results, "")
         Global $aSearchIds[1]
         Global $aSearchTitles[1]
-        Global $aSearchTypes[1] ; Reset Types as well
+        Global $aSearchTypes[1]
         $iTotalLoaded = 0
         $bEndReached = False
     EndIf
@@ -3303,7 +3259,6 @@ Func _SearchYouTube($sKeyword, $bAppend)
         Local $sCurrentViews = "", $sCurrentDate = "", $sCurrentLive = ""
         Local $sCurrentFollowers = ""
 
-        ; Efficiently ReDim in chunks to avoid excessive ReDimming
         Local $iInitialCount = UBound($aSearchIds)
         ReDim $aSearchIds[$iInitialCount + $aLines[0]]
         ReDim $aSearchTitles[$iInitialCount + $aLines[0]]
@@ -3315,7 +3270,6 @@ Func _SearchYouTube($sKeyword, $bAppend)
             Local $sLine = StringStripWS($aLines[$i], 3)
             If $sLine = "" Then ContinueLoop
 
-            ; Simple but effective JSON extraction for ID, Title and Duration
             Local $sIdMatch = StringRegExp($sLine, '"id":\s*"([^"]+)"', 3)
             Local $sTitleMatch = StringRegExp($sLine, '"title":\s*"([^"]+)"', 3)
             Local $sDurMatch = StringRegExp($sLine, '"duration_string":\s*"([^"]+)"', 3)
@@ -3333,7 +3287,6 @@ Func _SearchYouTube($sKeyword, $bAppend)
                 $sCurrentTitle = ""
                 If IsArray($sTitleMatch) Then $sCurrentTitle = _UnescapeJSON($sTitleMatch[0])
                 If $bOtherSite Then
-                    ; items of other sites keep their full link as id
                     Local $aSiteUrl = StringRegExp($sLine, '"webpage_url":\s*"(https?:[^"]+)"', 3)
                     If Not IsArray($aSiteUrl) Then $aSiteUrl = StringRegExp($sLine, '"url":\s*"(https?:[^"]+)"', 3)
                     If IsArray($aSiteUrl) Then $sCurrentId = $aSiteUrl[0]
@@ -3367,7 +3320,6 @@ Func _SearchYouTube($sKeyword, $bAppend)
 
                 $sCurrentLive = ""
                 If $sLiveMatch Then $sCurrentLive = "True"
-                ; Tự động nhận diện Playlist/Channel dựa trên ID nếu các cách trên thất bại
                 If Not $bOtherSite And $sCurrentType <> "playlist" And $sCurrentType <> "channel" Then
                     If StringLeft($sCurrentId, 2) = "UC" Or StringLeft($sCurrentId, 2) = "UU" Or StringInStr($sLine, "youtube:tab") Then
                          $sCurrentType = "channel"
@@ -3377,7 +3329,7 @@ Func _SearchYouTube($sKeyword, $bAppend)
                 EndIf
 
                 $iTotalLoaded += 1
-                If $sCurrentTitle == "" Or $sCurrentTitle == "NA" Then ContinueLoop ; Skip unknown titles
+                If $sCurrentTitle == "" Or $sCurrentTitle == "NA" Then ContinueLoop
                 Local $sDisplay = $sCurrentTitle
 
                 If $sCurrentType == "channel" Then
@@ -3386,7 +3338,6 @@ Func _SearchYouTube($sKeyword, $bAppend)
                 Else
                     If $sCurrentLive == "True" Then $sDisplay = "[LIVE] " & $sDisplay
 
-                    ; --- BẮT ĐẦU PHẦN ĐỊNH DẠNG THEO YÊU CẦU ---
                     If $sCurrentDur <> "" And $sCurrentDur <> "NA" Then
                         Local $aTime = StringSplit($sCurrentDur, ":")
                         Local $sSpokenDur = ""
@@ -3434,21 +3385,19 @@ Func _SearchYouTube($sKeyword, $bAppend)
                         EndIf
                         $sDisplay &= ", uploaded on " & $sFormattedDate
                     EndIf
-                    ; --- KẾT THÚC PHẦN ĐỊNH DẠNG THEO YÊU CẦU ---
                 EndIf
 
                 _GUICtrlListBox_AddString($lst_results, $sDisplay)
 
                 $aSearchIds[$iCount] = $sCurrentId
                 $aSearchTitles[$iCount] = $sCurrentTitle
-                $aSearchTypes[$iCount] = $sCurrentType ; Lưu loại kết quả chính xác
+                $aSearchTypes[$iCount] = $sCurrentType
 
                 $iCount += 1
             EndIf
         Next
         _GUICtrlListBox_EndUpdate($lst_results)
 
-        ; Shrink arrays to actual size
         ReDim $aSearchIds[$iCount]
         ReDim $aSearchTitles[$iCount]
         ReDim $aSearchTypes[$iCount]
@@ -3461,7 +3410,7 @@ Func _SearchYouTube($sKeyword, $bAppend)
 
     If $iTotalLoaded = 0 And Not $bAppend Then
          DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
-         MsgBox(16, _T("Search"), _TF("No results found for: {1}", $sKeyword))
+         _MsgLog(16, _T("Search"), _TF("No results found for: {1}", $sKeyword))
     ElseIf Not $bAppend Then
         DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
         _AppSoundPlay(@ScriptDir & "\sounds\result.wav")
@@ -3481,12 +3430,10 @@ Func _CheckAutoLoadMore()
     If $hResultsGui = 0 Or $bIsSearching Or $bEndReached Then Return
     Local $iCur = _GUICtrlListBox_GetCurSel($lst_results)
     Local $iCount = _GUICtrlListBox_GetCount($lst_results)
-    ; Trigger earlier (10 items remaining) for smoother experience
     If $iCur <> -1 And $iCur >= $iCount - 10 Then
         _SearchYouTube($sCurrentKeyword, True)
     EndIf
 EndFunc
-
 
 Func _ShowContextMenu($bIsFavContext = False)
     Local $iIndex = _GUICtrlListBox_GetCurSel($lst_results)
@@ -3505,7 +3452,6 @@ Func _ShowContextMenu($bIsFavContext = False)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Copy Lin&k..."), 1006)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("View &Lyrics..."), 1009)
 
-    ; Playlists / channels in the search results cannot be queued (only single videos)
     Local $bCanSub = Not _IsWebLink($sID)
     Local $sItemType = "video"
     If $bIsFavContext = 0 And UBound($aSearchTypes) > $iIndex + 1 Then $sItemType = $aSearchTypes[$iIndex + 1]
@@ -3532,7 +3478,6 @@ Func _ShowContextMenu($bIsFavContext = False)
     If $bIsFavContext = 1 Then
         $sFavText = _T("&Remove from Favorite...")
     ElseIf $bIsFavContext = 2 Then
-        ; Watch History: muc Favorite rieng (Add/Remove) + muc xoa khoi lich su rieng
         $sFavText = _Ternary($bIsAlreadyFav, _T("Remove from &Favorite..."), _T("Add to &Favorite..."))
     Else
         $sFavText = _Ternary($bIsAlreadyFav, _T("Remove from Favorite..."), _T("Add to &Favorite..."))
@@ -3550,23 +3495,22 @@ Func _ShowContextMenu($bIsFavContext = False)
             If $bIsFavContext = 1 Or ($bIsFavContext <> 1 And $bIsAlreadyFav) Then
                 If _RemoveFavorite($sID) Then
                     MsgBox(64, _T("Success"), _T("Removed from favorites successfully!"))
-                    ; Chi lam moi danh sach khi dang o cua so Favorites
                     If $bIsFavContext = 1 Then Return "REFRESH"
                 EndIf
             Else
                 _AddFavorite($sID, $sTitle)
             EndIf
-        Case 1010 ; Delete from history (Watch History)
+        Case 1010
             If _RemoveHistory($sID) Then
                 MsgBox(64, _T("Success"), _T("Removed from history successfully!"))
                 Return "REFRESH"
             EndIf
-        Case 1016 ; Subscribe to / unsubscribe from the channel of this item
+        Case 1016
             _YTS_SubscribeFromItem($sID, $sTitle, $sItemType, $hActiveGui)
         Case 1001
-            _PlayLoop($iIndex, False) ; Video
+            _PlayLoop($iIndex, False)
         Case 1002
-            _PlayLoop($iIndex, True) ; Audio
+            _PlayLoop($iIndex, True)
         Case 1003
             _ShowDownloadDialog($aSearchIds[$iIndex + 1], $sTitle, $hActiveGui)
         Case 1004
@@ -3589,22 +3533,22 @@ Func _ShowContextMenu($bIsFavContext = False)
             Else
                 _AddtoCollection($sID, $sTitle)
             EndIf
-        Case 1011 ; Telegram
+        Case 1011
             _ShowShareLinkDialog("telegram", $sID, $sTitle, $hActiveGui)
-        Case 1012 ; Facebook
+        Case 1012
             _ShowShareLinkDialog("facebook", $sID, $sTitle, $hActiveGui)
     EndSwitch
 EndFunc
 
 Func _PathToFileURI($sPath)
     Local $sNorm = StringReplace($sPath, "\", "/")
-    Local $aParts = StringSplit($sNorm, "/", 2) ; 2 = return array without count element
+    Local $aParts = StringSplit($sNorm, "/", 2)
     Local $sResult = "file:///"
     For $i = 0 To UBound($aParts) - 1
         If $aParts[$i] = "" Then ContinueLoop
         If $i > 0 Then $sResult &= "/"
         If $i = 0 And StringRegExp($aParts[$i], "^[A-Za-z]:$") Then
-            $sResult &= $aParts[$i] ; keep drive letter (e.g. C:) literal
+            $sResult &= $aParts[$i]
         Else
             $sResult &= _URLEncode($aParts[$i])
         EndIf
@@ -3631,19 +3575,10 @@ Func _Action_CopyLink($iIndex, $hParent = 0)
     _ShowCopyLinkDialog($aSearchIds[$iIndex + 1], $hParent)
 EndFunc
 
-; ======================================================================
-;  COPY LINK DIALOG (version 3.2)
-; ======================================================================
-; Lets the user choose which kind of YouTube link to copy (links of other sites such as SoundCloud are copied straight away):
-;   - the standard link   https://www.youtube.com/watch?v=<id>
-;   - the short link      https://youtu.be/<id>
-; The dialog stays open after a link is copied (so both kinds can be copied one after the other);
-; the Close button or Esc closes it. $hParent = the window that owns the dialog (0 = the window that is active now).
 Func _ShowCopyLinkDialog($sID, $hParent = 0)
     $sID = StringStripWS($sID, 3)
     If $sID = "" Then Return
 
-    ; Links of other sites (SoundCloud...) have no short form: no dialog, the link is copied straight away
     If _IsWebLink($sID) Then
         ClipPut($sID)
         _ReportStatus(_T("Link copied to clipboard"))
@@ -3705,22 +3640,10 @@ Func _ShowCopyLinkDialog($sID, $hParent = 0)
     EndIf
 EndFunc
 
-
-; ======================================================================
-;  SHARE LINK DIALOG
-; ======================================================================
-; Shown when the user picks a platform in the Share menu (Telegram, Facebook...). Like the Copy link
-; dialog, it lets the user choose which kind of YouTube link to share:
-;   - the standard link   https://www.youtube.com/watch?v=<id>
-;   - the short link      https://youtu.be/<id>
-; After a choice the dialog closes and the share page of the platform opens in the browser with that link.
-; Esc / Cancel closes the dialog without sharing anything.
-; $sPlatform = "telegram" or "facebook". $hParent = the window that owns the dialog (0 = the active window).
 Func _ShowShareLinkDialog($sPlatform, $sID, $sTitle = "", $hParent = 0)
     $sID = StringStripWS($sID, 3)
     If $sID = "" Then Return
 
-    ; Links of other sites (SoundCloud...) have no short form: no dialog, the link is shared straight away
     If _IsWebLink($sID) Then
         _Share_Open($sPlatform, $sID, $sTitle)
         Return
@@ -3777,7 +3700,6 @@ Func _ShowShareLinkDialog($sPlatform, $sID, $sTitle = "", $hParent = 0)
     _Share_Open($sPlatform, $sLink, $sTitle)
 EndFunc
 
-; Opens the share page of the platform for the given link
 Func _Share_Open($sPlatform, $sLink, $sTitle = "")
     Switch $sPlatform
         Case "telegram"
@@ -3787,9 +3709,8 @@ Func _Share_Open($sPlatform, $sLink, $sTitle = "")
     EndSwitch
 EndFunc
 
-
 Func _AddDefenderExclusion()
-    If Not IsAdmin() Then Return ; Skip if not admin to avoid triggering UAC or shell crashes
+    If Not IsAdmin() Then Return
     Local $sDir = @ScriptDir
     If StringRight($sDir, 1) <> "\" Then $sDir &= "\"
 
@@ -3807,7 +3728,7 @@ Func _Action_ShowDescription($iIndex)
     Local $sID = $aSearchIds[$iIndex + 1]
 
     If Not FileExists($DESC_EXE_PATH) Then
-        MsgBox(16, _T("Error"), _T("description.exe not found in lib folder!"))
+        _MsgLog(16, _T("Error"), _T("description.exe not found in lib folder!"))
         Return
     EndIf
 
@@ -3820,7 +3741,7 @@ Func _Action_ShowDescription($iIndex)
     Local $bData = Binary("")
 
     While ProcessExists($iPID)
-        $bData &= StdoutRead($iPID, False, True) ; True = Binary Mode
+        $bData &= StdoutRead($iPID, False, True)
         GUIGetMsg()
         Sleep(1)
     WEnd
@@ -3828,13 +3749,13 @@ Func _Action_ShowDescription($iIndex)
 
     GUIDelete($hWait)
 
-    Local $sDesc = BinaryToString($bData, 4) ; 4 = UTF-8
+    Local $sDesc = BinaryToString($bData, 4)
 
     If $sDesc = "" Then
         MsgBox(64, _T("Info"), _T("No description available for this video."))
     Else
         Local $sTempFile = @TempDir & "\temp_desc.txt"
-        Local $hFile = FileOpen($sTempFile, 2 + 256) ; 2 = Write, 256 = UTF-8 encoding
+        Local $hFile = FileOpen($sTempFile, 2 + 256)
         FileWrite($hFile, $sDesc)
         FileClose($hFile)
 
@@ -3847,12 +3768,10 @@ Func _Action_ShowComments($iIndex)
     Local $sID = $aSearchIds[$iIndex + 1]
 
     If Not FileExists($COMMENTS_EXE_PATH) Then
-        MsgBox(16, _T("Error"), _T("comments.exe not found in lib folder!"))
+        _MsgLog(16, _T("Error"), _T("comments.exe not found in lib folder!"))
         Return
     EndIf
 
-    ; Directly run comments.exe with the YouTube URL.
-    ; comments.exe already handles fetching comments internally.
     Local $sUrl = _VideoLink($sID)
     Run('"' & $COMMENTS_EXE_PATH & '" "' & $sUrl & '"')
 EndFunc
@@ -3861,7 +3780,6 @@ Func _Action_GoChannel($iIndex)
     If $iIndex < 0 Or $iIndex >= UBound($aSearchIds) - 1 Then Return
     Local $sID = $aSearchIds[$iIndex + 1]
 
-    ; SoundCloud: the "channel" is the page of the artist
     If _IsSoundCloudLink($sID) Then
         ShellExecute(_SC_ArtistUrl($sID))
         Return
@@ -3883,24 +3801,16 @@ Func _Action_GoChannel($iIndex)
     GUIDelete($hLoading)
 
     $sChannelUrl = StringStripWS($sChannelUrl, 3)
-    ; More robust regex for various channel URL formats
     Local $pattern = "(https://www\.youtube\.com/(channel/|@)[^ \r\n]+)"
     Local $aMatch = StringRegExp($sChannelUrl, $pattern, 3)
 
     If IsArray($aMatch) Then
         ShellExecute($aMatch[0])
     Else
-        MsgBox(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."))
+        _MsgLog(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."))
     EndIf
 EndFunc
 
-; ===========================================================================
-; PLAY QUEUE
-; First in, first out. Songs are added from the context menu of a list or from the Options menu
-; of the player. When the song that is playing ends, the queue plays (each song is removed from the
-; queue as it starts). When the queue is empty, playback returns to the list the user was playing
-; and continues with the song after the one that was playing before the queue was inserted.
-; ===========================================================================
 Func _Queue_Add($sID, $sTitle)
     $sID = StringStripWS($sID, 3)
     If $sID = "" Then Return False
@@ -3912,7 +3822,6 @@ Func _Queue_Add($sID, $sTitle)
     Return True
 EndFunc
 
-; Takes the first song out of the queue
 Func _Queue_Pop(ByRef $sID, ByRef $sTitle)
     If $g_iQueueCount < 1 Then Return False
     $sID = $g_aQueueIds[1]
@@ -3933,10 +3842,6 @@ Func _Queue_Clear()
     ReDim $g_aQueueTitles[1]
 EndFunc
 
-; Decides what _PlayLoop plays after the current song (it ended, or the user asked for the next one):
-;  - queue not empty  -> the first song of the queue (remembers where to go back to in the list)
-;  - playing the queue and it is now empty -> back to the list, at the song after the one that was playing before
-; Returns True when it changed what has to be played; False when _PlayLoop should just go on with the list.
 Func _Queue_TakeNext(ByRef $bFromQueue, ByRef $sQID, ByRef $sQTitle, ByRef $iCurrentIndex, ByRef $iResumeIndex, $iNormalNext)
     If $g_iQueueCount > 0 Then
         If Not $bFromQueue Then $iResumeIndex = $iNormalNext
@@ -3965,13 +3870,12 @@ Func _Queue_FillList($idList)
     GUICtrlSetData($idList, StringTrimRight($sBatch, 1))
 EndFunc
 
-; Alt+Up / Alt+Down in the queue window: moves the selected song one place up / down
 Func _Queue_MoveSelected($idList, $iDir)
     If $g_iQueueCount = 0 Then
         _NVDA_Speak(_T("The play queue is empty."))
         Return
     EndIf
-    Local $iSel = _GUICtrlListBox_GetCurSel($idList) + 1 ; 1-based
+    Local $iSel = _GUICtrlListBox_GetCurSel($idList) + 1
     If $iSel < 1 Or $iSel > $g_iQueueCount Then Return
     Local $iTarget = $iSel + $iDir
     If $iTarget < 1 Then
@@ -3991,7 +3895,6 @@ Func _Queue_MoveSelected($idList, $iDir)
     _NVDA_Speak(_TF("Moved to position {1} of {2}", $iTarget, $g_iQueueCount))
 EndFunc
 
-; Removes song number $i (1-based) from the queue
 Func _Queue_RemoveAt($i)
     If $i < 1 Or $i > $g_iQueueCount Then Return False
     For $k = $i To $g_iQueueCount - 1
@@ -4004,8 +3907,6 @@ Func _Queue_RemoveAt($i)
     Return True
 EndFunc
 
-; Moves the selected song to the front of the queue so that it is the next one to play.
-; The songs that were before it keep their order and stay in the queue.
 Func _Queue_MoveSelectedToFront($idList)
     Local $iSel = _GUICtrlListBox_GetCurSel($idList) + 1
     If $iSel < 1 Or $iSel > $g_iQueueCount Then Return False
@@ -4019,7 +3920,6 @@ Func _Queue_MoveSelectedToFront($idList)
     Return True
 EndFunc
 
-; "Go to channel" for a song of the queue (same as the one of the search results, but works from an ID)
 Func _Queue_GoChannel($sID, $hParent)
     If _IsSoundCloudLink($sID) Then
         ShellExecute(_SC_ArtistUrl($sID))
@@ -4045,12 +3945,10 @@ Func _Queue_GoChannel($sID, $hParent)
     If IsArray($aMatch) Then
         ShellExecute($aMatch[0])
     Else
-        MsgBox(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."), 0, $hParent)
+        _MsgLog(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."), 0, $hParent)
     EndIf
 EndFunc
 
-; Context menu of the play queue: the same as the one of the YouTube results, but with
-; "Remove from queue" instead of "Add to queue". Returns "PLAY" / "PLAY_AUDIO" when the user wants to play the song.
 Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
     Local $iSel = _GUICtrlListBox_GetCurSel($idList) + 1
     If $g_iQueueCount = 0 Or $iSel < 1 Or $iSel > $g_iQueueCount Then Return ""
@@ -4060,7 +3958,6 @@ Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
     Local $hMenu = _GUICtrlMenu_CreatePopup()
     If $bAllowPlay Then
         _GUICtrlMenu_AddMenuItem($hMenu, _T("&Play..."), 1001)
-        ; Inside the player the queue keeps playing in the mode (video / audio) that is already open
         If $hParent = 0 Then _GUICtrlMenu_AddMenuItem($hMenu, _T("Play as &audio..."), 1002)
     EndIf
     _GUICtrlMenu_AddMenuItem($hMenu, _T("&Download..."), 1003)
@@ -4102,7 +3999,7 @@ Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
             _ShowSongLyrics($sTitle, $hQueueGui, $sID)
         Case 1015
             _DQ_AddNotify($sID, $sTitle, $hQueueGui)
-        Case 1014 ; Remove from queue
+        Case 1014
             _Queue_RemoveAt($iSel)
             _Queue_FillList($idList)
             _GUICtrlListBox_SetCurSel($idList, ($iSel > $g_iQueueCount) ? $g_iQueueCount - 1 : $iSel - 1)
@@ -4120,19 +4017,14 @@ Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
             Else
                 _AddFavorite($sID, $sTitle)
             EndIf
-        Case 1011 ; Telegram
+        Case 1011
             _ShowShareLinkDialog("telegram", $sID, $sTitle, $hQueueGui)
-        Case 1012 ; Facebook
+        Case 1012
             _ShowShareLinkDialog("facebook", $sID, $sTitle, $hQueueGui)
     EndSwitch
     Return ""
 EndFunc
 
-; Play queue window. Tab order: list, "Clear all queue", "Close".
-; In the list: Enter plays the selected song (Ctrl+Enter as audio), the Applications key / Shift+F10 opens the context menu.
-; $hParent: the player window when it is opened from the player (Ctrl+Shift+Q / Options menu). In that case
-;   choosing a song makes the player jump to it and the function returns "PLAY".
-; $bAllowPlay: False when playing from here makes no sense (local audio file in the player).
 Func _ShowPlayQueue($hParent = 0, $bAllowPlay = True)
     Local $hQueueGui = GUICreate(_T("Play queue"), 400, 440, -1, -1, -1, ($hParent <> 0) ? $WS_EX_TOPMOST : -1, $hParent)
     GUISetBkColor($COLOR_BLUE)
@@ -4168,10 +4060,9 @@ Func _ShowPlayQueue($hParent = 0, $bAllowPlay = True)
 
     While 1
         Local $nMsgQ = _GuiMsg($hQueueGui)
-        Local $sQAct = "" ; "PLAY" / "PLAY_AUDIO" = play the selected song
+        Local $sQAct = ""
 
         If $nMsgQ = $hDummyEnterQ Then
-            ; Enter plays the song of the list, or presses the button that has the focus
             Local $hFocusQ = ControlGetHandle($hQueueGui, "", ControlGetFocus($hQueueGui))
             If $hFocusQ = GUICtrlGetHandle($btnClearQueue) Then
                 $nMsgQ = $btnClearQueue
@@ -4191,7 +4082,6 @@ Func _ShowPlayQueue($hParent = 0, $bAllowPlay = True)
         If $sQAct <> "" Then
             If $bAllowPlay And $g_iQueueCount > 0 And _Queue_MoveSelectedToFront($lstQueue) Then
                 If $hParent <> 0 Then
-                    ; Opened from the player: the player closes this song and takes the first one of the queue
                     GUIDelete($hQueueGui)
                     Return "PLAY"
                 EndIf
@@ -4225,14 +4115,6 @@ Func _ShowPlayQueue($hParent = 0, $bAllowPlay = True)
     WEnd
 EndFunc
 
-; ===========================================================================
-; DOWNLOAD QUEUE
-; Songs are added from the context menu of the lists or from Options > Add to download queue.
-; In the queue window the order can be changed (Alt+Up / Alt+Down), then Download downloads them
-; one after the other, first added = first downloaded. Every song that finished is removed from the queue.
-; ===========================================================================
-
-; Returns the position (>0), 0 when the item is not valid, -1 when it is already in the queue
 Func _DQ_Add($sID, $sTitle)
     $sID = StringStripWS($sID, 3)
     If $sID = "" Then Return 0
@@ -4247,7 +4129,6 @@ Func _DQ_Add($sID, $sTitle)
     Return $g_iDQCount
 EndFunc
 
-; Adds and tells the user. $bStatus = True: use the player status line (read by the screen reader) instead of a message box.
 Func _DQ_AddNotify($sID, $sTitle, $hParent = 0, $bStatus = False)
     Local $iRes = _DQ_Add($sID, $sTitle)
     Local $sMsg, $iIcon = 64
@@ -4297,7 +4178,6 @@ Func _DQ_FillList($idList)
     GUICtrlSetData($idList, StringTrimRight($sBatch, 1))
 EndFunc
 
-; Alt+Up / Alt+Down in the download queue window
 Func _DQ_MoveSelected($idList, $iDir)
     If $g_iDQCount = 0 Then
         _NVDA_Speak(_T("The download queue is empty."))
@@ -4323,7 +4203,6 @@ Func _DQ_MoveSelected($idList, $iDir)
     _NVDA_Speak(_TF("Moved to position {1} of {2}", $iTarget, $g_iDQCount))
 EndFunc
 
-; yt-dlp format arguments from the text of the format combo box and the bitrate combo box
 Func _DQ_BuildFmt($sTxt, $sBitrate)
     Local $sFmt = ""
     If StringInStr($sTxt, "MP3") Then
@@ -4346,10 +4225,6 @@ Func _DQ_BuildFmt($sTxt, $sBitrate)
     Return $sFmt
 EndFunc
 
-; Downloads the whole queue, one song after the other. $iNameMode: 0 = title, 1 = title in its own subfolder,
-; 2 = numbered (the number is the order in the queue), 3 = numbered, inside the folder "Download queue".
-; Every song that is downloaded is removed from the queue; a song that fails stays in it. Cancel stops at once
-; (the song being downloaded is deleted and stays in the queue).
 Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
     Local $sFmt = _DQ_BuildFmt($sFmtTxt, $sBitrate)
     Local $sPath = $g_sDownloadPath
@@ -4380,7 +4255,7 @@ Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
     Local $sSnapshotAll = _ListFilesRecursive($sPath)
 
     For $k = 1 To $iTotal
-        Local $iIdx = $iFailed + 1 ; songs that failed stay at the front of the queue
+        Local $iIdx = $iFailed + 1
         If $iIdx > $g_iDQCount Then ExitLoop
         Local $sID = $g_aDQIds[$iIdx], $sTitle = $g_aDQTitles[$iIdx]
 
@@ -4410,7 +4285,7 @@ Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
             $sOut &= $sNew
             $sErr &= StderrRead($iPid)
             Local $iPct = _DL_FeedProgress($aProg, $sNew)
-            If $iPct > $iShown Then $iShown = $iPct ; only goes up
+            If $iPct > $iShown Then $iShown = $iPct
             GUICtrlSetData($prog, Int((($k - 1) + $iShown / 100) / $iTotal * 100))
             Local $sNewSt = _DL_TimeStatusText($iStart, $aProg)
             If $sNewSt <> $sLastSt Then
@@ -4434,8 +4309,7 @@ Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
 
         $sOut &= StdoutRead($iPid)
         $sErr &= StderrRead($iPid)
-        ; The exit code of yt-dlp is not reliable here (the process has already ended), so success is decided
-        ; by the result: a new file appeared, or yt-dlp says the file already exists.
+        _LogProcErr("_DQ_RunDownloads", $sErr)
         Local $iNewFiles = UBound(_GetNewDownloadedFiles($sPath, $sBefore))
         Local $bAlready = StringInStr($sOut, "has already been downloaded") > 0
         If $iNewFiles = 0 And Not $bAlready Then
@@ -4451,7 +4325,7 @@ Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
             $iDone += 1
         EndIf
     Next
-    _DLSound_Stop() ; finished or cancelled: the downloading sound ends here
+    _DLSound_Stop()
 
     GUIDelete($hProg)
     If $hParent <> 0 And IsHWnd($hParent) Then
@@ -4465,13 +4339,11 @@ Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
         _ShowDownloadCompleteDialog($sPath, _GetNewDownloadedFiles($sPath, $sSnapshotAll))
     EndIf
     If $iFailed > 0 Then
-        MsgBox(48, _T("Download queue"), _TF("{1} item(s) could not be downloaded and were kept in the queue:", $iFailed) & @CRLF & @CRLF & $sFailedList, 0, $hParent)
+        _MsgLog(48, _T("Download queue"), _TF("{1} item(s) could not be downloaded and were kept in the queue:", $iFailed) & @CRLF & @CRLF & $sFailedList, 0, $hParent)
     EndIf
     If $hParent <> 0 And IsHWnd($hParent) Then WinActivate($hParent)
 EndFunc
 
-; Download queue window. Tab order: list, Remove selected, Clear all queue, format, bitrate,
-; custom name check box and combo box, Download, Cancel (Cancel closes the window).
 Func _ShowDownloadQueue($hParent = 0)
     Local $hDQGui = GUICreate(_T("Download queue"), 400, 440, -1, -1, -1, ($hParent <> 0) ? $WS_EX_TOPMOST : -1, $hParent)
     GUISetBkColor($COLOR_BLUE)
@@ -4529,7 +4401,6 @@ Func _ShowDownloadQueue($hParent = 0)
         Local $nMsgDQ = _GuiMsg($hDQGui)
 
         If $nMsgDQ = $hDummyEnterDQ Then
-            ; Enter presses the button that has the focus
             Local $hFocusDQ = ControlGetHandle($hDQGui, "", ControlGetFocus($hDQGui))
             Switch $hFocusDQ
                 Case GUICtrlGetHandle($btnDQRemove)
@@ -4614,10 +4485,251 @@ Func _ShowDownloadQueue($hParent = 0)
     WEnd
 EndFunc
 
-; $bQueueOnly: play only the play queue (used after a single link ends); then return.
+; ---------------------------------------------------------------------
+; YouTube player client selection
+; ---------------------------------------------------------------------
+; Returns the player clients to try, in order. An empty string means "the default client of yt-dlp".
+;   YouTube links: VisionOS first, then fallbacks for videos it refuses
+;   (VisionOS rejects videos made for kids, for example).
+;   Links that are not YouTube (SoundCloud, other sites): one attempt with the default client.
+Func _YT_GetClientChain($sTarget)
+    Local $aOne[1] = [""]
+    If Not _YT_IsYouTubeTarget($sTarget) Then Return $aOne
+    Local $aAll[5] = [$g_sYTClient, "", "web_embedded", "tv", "android"]
+    Local $aChain[5], $n = 0, $sSeen = "|"
+    For $i = 0 To UBound($aAll) - 1
+        If StringInStr($sSeen, "|" & $aAll[$i] & "|") Then ContinueLoop
+        $sSeen &= $aAll[$i] & "|"
+        $aChain[$n] = $aAll[$i]
+        $n += 1
+    Next
+    ReDim $aChain[$n]
+    Return $aChain
+EndFunc
+
+; Format selection for the player. VisionOS has no stream with video and audio together, so ask for
+; H.264 video (up to 720p, hardware decoded) and M4A audio as direct HTTP files: these seek quickly.
+; The part after the last "/" keeps live streams and unusual videos playable.
+Func _YT_PlayFormatArg($sTarget, $bAudioOnly)
+    Local $bVision = ($g_sYTClient = "visionos" And _YT_IsYouTubeTarget($sTarget))
+    If $bAudioOnly Then
+        If $bVision Then Return '-f "ba[ext=m4a][protocol^=http]/bestaudio/best"'
+        Return '-f "ba[ext=m4a][protocol^=http]/bestaudio/best"'
+    EndIf
+    ; Format 18 (360p, sound and picture in one file) comes first: seeking two separate streams is not smooth.
+    If $bVision Then Return '-S "res:720" -f "18/bv[vcodec^=avc1][protocol^=http]+ba[ext=m4a][protocol^=http]/bv*+ba/b"'
+    Return '-f "best[ext=mp4]/best/bv*[height<=1080]+ba/b"'
+EndFunc
+
+Func _YT_ClientArg($sClient, $bPlayVideo = False)
+    If $sClient = "" Then Return ""
+    ; VisionOS has no format 18, so also ask the embedded web client, which can offer it.
+    If $bPlayVideo And $sClient = "visionos" Then $sClient &= ",web_embedded"
+    Return ' --extractor-args "youtube:player-client=' & $sClient & '"'
+EndFunc
+
+Func _YT_IsYouTubeTarget($sTarget)
+    If Not _IsWebLink($sTarget) Then Return True
+    Return StringRegExp($sTarget, "(?i)^https?://([a-z0-9-]+\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com)(/|$|\?)")
+EndFunc
+
+Func _YT_ClientLabel($sKey)
+    Switch $sKey
+        Case ""
+            Return _T("Default client")
+        Case "visionos"
+            Return _T("VisionOS (Apple)")
+        Case "web_embedded"
+            Return _T("Web Embedded")
+        Case "tv"
+            Return _T("YouTube TV")
+        Case "android"
+            Return _T("Android")
+    EndSwitch
+    Return $sKey
+EndFunc
+
+Func _YT_StatusSuffix()
+    If $g_sYTClientUsed = "" Then Return ""
+    Return " - " & $g_sYTClientUsed
+EndFunc
+
+; Writes one line to yt_client.log (next to the application) to show which client was tried and why it was kept or skipped.
+Func _YT_Log($sId, $sClient, $sText)
+    Local $sFile = $LOG_DIR & "\yt_client.log"
+    If FileGetSize($sFile) > 200000 Then FileDelete($sFile)
+    FileWriteLine($sFile, @YEAR & "-" & @MON & "-" & @MDAY & " " & @HOUR & ":" & @MIN & ":" & @SEC & " | " & StringLeft($sId, 60) & " | " & ($sClient = "" ? "default" : $sClient) & " | " & $sText)
+EndFunc
+
+; Checks that a stream link can really be opened by the player: asks for its first bytes the way VLC does
+; and accepts it only if the server answers 200 or 206 (a link that gives 403 would close the player at once).
+; Returns 1 = playable, 0 = not playable, -1 = cancelled by the user (the key is stored in $vCancel).
+Func _YT_ProbeOne($sUrl, ByRef $vCancel, $bNav, ByRef $sInfo)
+    Local $oErr = ObjEvent("AutoIt.Error", "_Radio_ComErr")
+    Local $oHTTP = ObjCreate("WinHttp.WinHttpRequest.5.1")
+    If Not IsObj($oHTTP) Then
+        $sInfo = "cannot test the stream"
+        Return 1
+    EndIf
+    $oHTTP.SetTimeouts(5000, 5000, 8000, 8000)
+    $oHTTP.Open("GET", $sUrl, True)
+    If @error Then
+        $sInfo = "invalid stream link"
+        Return 0
+    EndIf
+    $oHTTP.SetRequestHeader("User-Agent", "VLC/3.0.21 LibVLC/3.0.21")
+    $oHTTP.SetRequestHeader("Range", "bytes=0-1023")
+    $oHTTP.Send()
+    If @error Then
+        $sInfo = "cannot connect to the stream"
+        Return 0
+    EndIf
+
+    Local $hTimer = TimerInit(), $bDone = False
+    While TimerDiff($hTimer) < 15000
+        $bDone = $oHTTP.WaitForResponse(1)
+        If @error Then ExitLoop
+        If $bDone Then ExitLoop
+        Local $msg = GUIGetMsg()
+        If $msg <> 0 Then
+            If $msg = $GUI_EVENT_CLOSE Or ($hDummyEsc And $msg = $hDummyEsc) Or ($hDummyCtrlW And $msg = $hDummyCtrlW) Then
+                $vCancel = True
+                Return -1
+            ElseIf $bNav And ($hDummyShiftN And $msg = $hDummyShiftN) Then
+                $vCancel = "NEXT"
+                Return -1
+            ElseIf $bNav And ($hDummyShiftB And $msg = $hDummyShiftB) Then
+                $vCancel = "BACK"
+                Return -1
+            EndIf
+        EndIf
+    WEnd
+    If Not $bDone Then
+        $sInfo = "no answer from the stream (timeout)"
+        Return 0
+    EndIf
+
+    Local $iStatus = $oHTTP.Status
+    If @error Then $iStatus = 0
+    $sInfo = "stream answered HTTP " & $iStatus
+    If $iStatus = 200 Or $iStatus = 206 Then Return 1
+    Return 0
+EndFunc
+
+; Really plays the stream with a separate, silent VLC player (the main player is not touched) and
+; accepts it only when VLC reaches the playing state and the media time moves. This is the same engine
+; that will play the song, so a stream that VLC cannot open is rejected here instead of closing the player.
+; Returns 1 = VLC plays it, 0 = VLC cannot play it, -1 = cancelled by the user.
+Func _YT_VLCTest($sUrls, ByRef $vCancel, $bNav, ByRef $sInfo)
+    If Not _VLC_Direct_Init() Then Return 1
+    Local $aUrls = StringSplit(StringStripWS(StringReplace($sUrls, @CR, ""), 3), @LF, 2)
+    If UBound($aUrls) = 0 Then Return 0
+    Local $sFirst = StringStripWS($aUrls[0], 3)
+    If $sFirst = "" Then Return 0
+
+    Local $tUrl = _VLC_Utf8Buf($sFirst)
+    Local $aM = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_media_new_location", "ptr", $oVLC_Inst, "ptr", DllStructGetPtr($tUrl))
+    If @error Or Not IsArray($aM) Or Not $aM[0] Then Return 1
+    Local $pMedia = $aM[0]
+    _VLC_AddOptionUtf8($pMedia, ":no-video")
+    _VLC_AddOptionUtf8($pMedia, ":aout=adummy")
+    If UBound($aUrls) > 1 Then
+        If StringStripWS($aUrls[1], 3) <> "" Then _VLC_AddOptionUtf8($pMedia, ":input-slave=" & StringStripWS($aUrls[1], 3))
+    EndIf
+    Local $aP = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_media_player_new_from_media", "ptr", $pMedia)
+    DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_release", "ptr", $pMedia)
+    If @error Or Not IsArray($aP) Or Not $aP[0] Then Return 1
+    Local $pTest = $aP[0]
+
+    Local $aPlay = DllCall($hVLC_Dll, "int:cdecl", "libvlc_media_player_play", "ptr", $pTest)
+    If @error Or Not IsArray($aPlay) Or $aPlay[0] <> 0 Then
+        DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_release", "ptr", $pTest)
+        $sInfo = "VLC could not start the stream"
+        Return 0
+    EndIf
+
+    Local $hTimer = TimerInit(), $iRet = 0, $bWasPlaying = False
+    $sInfo = "VLC did not play the stream (timeout)"
+    While TimerDiff($hTimer) < 15000
+        Sleep(50)
+        Local $aSt = DllCall($hVLC_Dll, "int:cdecl", "libvlc_media_player_get_state", "ptr", $pTest)
+        Local $iSt = (IsArray($aSt) ? $aSt[0] : 0)
+        Local $aTm = DllCall($hVLC_Dll, "int64:cdecl", "libvlc_media_player_get_time", "ptr", $pTest)
+        Local $iTm = (IsArray($aTm) ? $aTm[0] : 0)
+        If $iSt = 3 Then $bWasPlaying = True
+        If $iSt = 3 And $iTm >= 2000 Then
+            $iRet = 1
+            $sInfo = "VLC played the stream"
+            ExitLoop
+        EndIf
+        If $iSt = 7 Then
+            $sInfo = "VLC reported an error on the stream"
+            ExitLoop
+        EndIf
+        If ($iSt = 5 Or $iSt = 6) And TimerDiff($hTimer) > 2500 Then
+            If $bWasPlaying And $iSt = 6 Then
+                $iRet = 1
+                $sInfo = "VLC played the stream"
+            Else
+                $sInfo = "VLC stopped without playing the stream"
+            EndIf
+            ExitLoop
+        EndIf
+        Local $msg = GUIGetMsg()
+        If $msg <> 0 Then
+            If $msg = $GUI_EVENT_CLOSE Or ($hDummyEsc And $msg = $hDummyEsc) Or ($hDummyCtrlW And $msg = $hDummyCtrlW) Then
+                $vCancel = True
+                $iRet = -1
+                ExitLoop
+            ElseIf $bNav And ($hDummyShiftN And $msg = $hDummyShiftN) Then
+                $vCancel = "NEXT"
+                $iRet = -1
+                ExitLoop
+            ElseIf $bNav And ($hDummyShiftB And $msg = $hDummyShiftB) Then
+                $vCancel = "BACK"
+                $iRet = -1
+                ExitLoop
+            EndIf
+        EndIf
+    WEnd
+    DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_stop", "ptr", $pTest)
+    DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_release", "ptr", $pTest)
+    Return $iRet
+EndFunc
+
+; Tests the stream of a client: first a quick HTTP check of every link (video and audio parts), then a real play test with VLC.
+Func _YT_ProbeUrls($sUrls, ByRef $vCancel, $bNav, ByRef $sInfo, $bPlayTest = True)
+    ; VisionOS: never switch client because of the check. Wait and re-check the same link, then play it.
+    If Not $bPlayTest And $g_sYTClient = "visionos" Then
+        Local $aLink = StringSplit(StringReplace($sUrls, @CR, ""), @LF, 2)
+        Local $hWait = TimerInit(), $iR = 1
+        While 1
+            $iR = 1
+            For $k = 0 To UBound($aLink) - 1
+                If StringStripWS($aLink[$k], 3) = "" Then ContinueLoop
+                $iR = _YT_ProbeOne(StringStripWS($aLink[$k], 3), $vCancel, $bNav, $sInfo)
+                If $iR <> 1 Then ExitLoop
+            Next
+            If $iR = -1 Then Return -1
+            If $iR = 1 Or TimerDiff($hWait) > 25000 Then ExitLoop
+            Sleep(2000)
+        WEnd
+        $sInfo &= " after " & Round(TimerDiff($hWait) / 1000) & " s"
+        Return 1
+    EndIf
+    Local $aUrls = StringSplit(StringReplace($sUrls, @CR, ""), @LF, 2)
+    For $i = 0 To UBound($aUrls) - 1
+        Local $sOne = StringStripWS($aUrls[$i], 3)
+        If $sOne = "" Then ContinueLoop
+        Local $iRet = _YT_ProbeOne($sOne, $vCancel, $bNav, $sInfo)
+        If $iRet <> 1 Then Return $iRet
+    Next
+    ; The first client is only checked over HTTP, so videos that work normally do not start more slowly.
+    If Not $bPlayTest Then Return 1
+    Return _YT_VLCTest($sUrls, $vCancel, $bNav, $sInfo)
+EndFunc
+
 Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
-    ; Play queue state: $bFromQueue = the song being played comes from the queue (already removed from it);
-    ; $iResumeIndex = where to go back to in the list when the queue is empty.
     Local $bFromQueue = False, $sQID = "", $sQTitle = "", $iResumeIndex = -1
     If $bQueueOnly Then _Queue_TakeNext($bFromQueue, $sQID, $sQTitle, $iCurrentIndex, $iResumeIndex, -1)
     While 1
@@ -4633,14 +4745,13 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
                 If $aSearchTypes[$iCurrentIndex + 1] <> "" Then $sType = $aSearchTypes[$iCurrentIndex + 1]
             EndIf
         EndIf
-        _AddHistory($sID, $sTitle, $sType) ; Save to history when playing
+        _AddHistory($sID, $sTitle, $sType)
 
         Local $hLoading = 0
         If IsHWnd($hPlayGui) Then
             GUICtrlSetData($g_lblPlayerInfo, _TF("Loading: {1}", $sTitle))
             GUICtrlSetData($g_hStatusLabel, _T("Fetching URL..."))
         Else
-            ; Show a small loading popup ONLY if player isn't open yet
             $hLoading = GUICreate(_T("Playing"), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), $hResultsGui)
             GUICtrlCreateLabel(_T("playing..."), 10, 15, 230, 40, $SS_CENTER)
             GUISetBkColor(0xFFFFFF, $hLoading)
@@ -4650,40 +4761,86 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
         EndIf
 
         _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
-        Local $sFormat = _Ternary($bAudioOnly, "bestaudio/best", "best[ext=mp4]/best/bv*[height<=1080]+ba/b")
+        Local $sFormatArg = _YT_PlayFormatArg($sID, $bAudioOnly)
 
-        ; Sửa lỗi trích xuất link và hỗ trợ nâng/hạ Tone (Pitch)
-        ; Nếu $g_fPitch <> 1.0, chúng ta sẽ dùng ffmpeg làm proxy để xử lý âm thanh thời gian thực
-        Local $sParams = '-g -f "' & $sFormat & '" --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass --extractor-args "youtube:player-client=android,ios" --encoding utf-8'
-        Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' ' & $sParams & ' -- "' & $sID & '""'
-        Local $pid_url = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
-        Local $sUrl = "", $sErr = ""
-        Local $bCancel = False
-        While ProcessExists($pid_url)
-            $sUrl &= StdoutRead($pid_url)
-            $sErr &= StderrRead($pid_url)
-            Local $msg = GUIGetMsg()
-            If $msg <> 0 Then
-                If $msg = $GUI_EVENT_CLOSE Or ($hDummyEsc And $msg = $hDummyEsc) Or ($hDummyCtrlW And $msg = $hDummyCtrlW) Then
-                    $bCancel = True
-                    ProcessClose($pid_url)
-                    ExitLoop
-                ElseIf ($hDummyShiftN And $msg = $hDummyShiftN) Then
-                    $bCancel = "NEXT"
-                    ProcessClose($pid_url)
-                    ExitLoop
-                ElseIf ($hDummyShiftB And $msg = $hDummyShiftB) Then
-                    $bCancel = "BACK"
-                    ProcessClose($pid_url)
-                    ExitLoop
+        ; The loading sound keeps playing while every client is tried; it is stopped only after the loop.
+        ; With more than one client, a client is accepted only when its stream can really be opened.
+        Local $aClientChain = _YT_GetClientChain($sID)
+        Local $bTestStreams = (UBound($aClientChain) > 1)
+        Local $sUrl = "", $sErr = "", $sUsedClient = "", $sFallbackUrl = "", $sFallbackClient = ""
+        Local $bCancel = False, $bStopTrying = False
+        For $iClient = 0 To UBound($aClientChain) - 1
+            Local $sParams = '-g ' & $sFormatArg & ' --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & _YT_ClientArg($aClientChain[$iClient], Not $bAudioOnly) & ' --encoding utf-8'
+            Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' ' & $sParams & ' -- "' & $sID & '""'
+            Local $pid_url = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
+            Local $sTryUrl = ""
+            While ProcessExists($pid_url)
+                $sTryUrl &= StdoutRead($pid_url)
+                $sErr &= StderrRead($pid_url)
+                Local $msg = GUIGetMsg()
+                If $msg <> 0 Then
+                    If $msg = $GUI_EVENT_CLOSE Or ($hDummyEsc And $msg = $hDummyEsc) Or ($hDummyCtrlW And $msg = $hDummyCtrlW) Then
+                        $bCancel = True
+                        $bStopTrying = True
+                        ProcessClose($pid_url)
+                        ExitLoop
+                    ElseIf ($hDummyShiftN And $msg = $hDummyShiftN) Then
+                        $bCancel = "NEXT"
+                        $bStopTrying = True
+                        ProcessClose($pid_url)
+                        ExitLoop
+                    ElseIf ($hDummyShiftB And $msg = $hDummyShiftB) Then
+                        $bCancel = "BACK"
+                        $bStopTrying = True
+                        ProcessClose($pid_url)
+                        ExitLoop
+                    EndIf
                 EndIf
-            EndIf
-            Sleep(10)
-        WEnd
-        $sUrl &= StdoutRead($pid_url)
-        $sErr &= StderrRead($pid_url)
+                Sleep(10)
+            WEnd
+            $sTryUrl &= StdoutRead($pid_url)
+            $sErr &= StderrRead($pid_url)
+            _LogProcErr("_PlayLoop", $sErr)
+            $sUrl = StringStripWS(StringReplace($sTryUrl, @CR, ""), 3)
+            If $bStopTrying Then ExitLoop
 
-        $sUrl = StringStripWS(StringReplace($sUrl, @CR, ""), 3)
+            If $sUrl = "" Then
+                If $bTestStreams Then _YT_Log($sID, $aClientChain[$iClient], "yt-dlp gave no stream, next client")
+                ContinueLoop
+            EndIf
+            If Not $bTestStreams Then
+                $sUsedClient = $aClientChain[$iClient]
+                ExitLoop
+            EndIf
+
+            Local $sProbeInfo = "", $vProbeCancel = False
+            Local $iProbe = _YT_ProbeUrls($sUrl, $vProbeCancel, True, $sProbeInfo, $iClient > 0)
+            If $iProbe = -1 Then
+                $bCancel = $vProbeCancel
+                $bStopTrying = True
+                $sUrl = ""
+                ExitLoop
+            EndIf
+            If $iProbe = 1 Then
+                _YT_Log($sID, $aClientChain[$iClient], $sProbeInfo & ", USED")
+                $sUsedClient = $aClientChain[$iClient]
+                ExitLoop
+            EndIf
+            _YT_Log($sID, $aClientChain[$iClient], $sProbeInfo & ", skipped, next client")
+            If $sFallbackUrl = "" Then
+                $sFallbackUrl = $sUrl
+                $sFallbackClient = $aClientChain[$iClient]
+            EndIf
+            $sUrl = ""
+        Next
+        If $sUrl = "" And Not $bStopTrying And $sFallbackUrl <> "" Then
+            _YT_Log($sID, $sFallbackClient, "no client passed the test, using the first stream anyway")
+            $sUrl = $sFallbackUrl
+            $sUsedClient = $sFallbackClient
+        EndIf
+        Local $sUsedLabel = ""
+        If $sUrl <> "" And _YT_IsYouTubeTarget($sID) Then $sUsedLabel = _YT_ClientLabel($sUsedClient)
+
         DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
 
         If $bCancel = True Then
@@ -4695,31 +4852,15 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
             ContinueLoop
         ElseIf $bCancel = "BACK" Then
             If IsHWnd($hLoading) Then GUIDelete($hLoading)
-            If Not $bFromQueue Then $iCurrentIndex -= 1 ; a song from the queue just starts again
+            If Not $bFromQueue Then $iCurrentIndex -= 1
             ContinueLoop
         EndIf
 
         If $sUrl <> "" And $g_fPitch <> 1.0 Then
-            ; Khởi tạo server proxy bằng ffmpeg để xử lý pitch
-            ; Chúng ta stream từ URL gốc, qua ffmpeg filter rubberband (hoặc atempo/asetrate) rồi output ra một pipe hoặc local server
-            ; Tuy nhiên, cách đơn giản nhất để WMP chơi được là dùng chuẩn mpegts qua stdout và bắt pipe, nhưng WMP ActiveX không hỗ trợ pipe trực tiếp tốt.
-            ; Một giải pháp khác là dùng ffmpeg ghi ra một file tạm (buffer) hoặc dùng nut format.
-            ; Ở đây, để đảm bảo hoạt động ổn định nhất, chúng ta sẽ trích xuất audio/video rồi dùng ffmpeg filter và truyền link trực tiếp nếu có thể.
-            ; Nhưng vì WMP không hỗ trợ filter, chúng ta sẽ thay đổi sUrl thành một lệnh ffmpeg chạy http server mini (nếu có thể) hoặc dùng phương pháp "atempo" giả lập.
 
-            ; CẬP NHẬT: WMP không thể xử lý link pipe. Chúng ta sẽ dùng tính năng 'rate' của WMP nếu chỉ muốn thay đổi tốc độ.
-            ; Nếu muốn thay đổi Pitch mà giữ nguyên tốc độ (Rubberband), WMP ActiveX KHÔNG hỗ trợ.
-            ; HOWEVER, if the user wants to change Pitch, we can use 'asetrate' combined with 'atempo' in ffmpeg
-            ; và output ra một local file hoặc stream.
-
-            ; Do giới hạn của WMP ActiveX, chúng ta sẽ thông báo cho người dùng và tạm thời sử dụng 'rate' của WMP
-            ; hoặc thực hiện việc restart stream với tham số filter nếu dùng player khác.
-            ; Đối với WMP, cách duy nhất để đổi Pitch (đi kèm đổi tốc độ) là:
-            ; $oVLC.Input.Rate = $g_fPitch (nhưng Pitch ở đây là số thực)
         EndIf
 
         If $sUrl = "" Then
-            ; Nếu lỗi, thử xóa cache yt-dlp một lần rồi báo lỗi chi tiết
             Local $iPidRM = Run('"' & $YT_DLP_PATH & '" --rm-cache-dir', @ScriptDir, @SW_HIDE)
             While ProcessExists($iPidRM)
                 GUIGetMsg()
@@ -4736,15 +4877,19 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
             Else
                 $sErrMsg &= " " & _T("(Warning: YouTube is scanning for bots, please try again in a few minutes).")
             EndIf
+            ; Show the real reason given by yt-dlp (private, region blocked, age restricted...).
+            Local $aReason = StringRegExp($sErr, "(?m)^ERROR:[^\r\n]*", 3)
+            If IsArray($aReason) Then $sErrMsg &= @CRLF & @CRLF & _TF("Details: {1}", StringLeft($aReason[UBound($aReason) - 1], 200))
             _NVDA_Speak($sErrMsg)
-            MsgBox(16, _T("Error"), _TF("{1}\n\nTip: Try opening another video or restart your modem to change IP.", $sErrMsg))
+            _MsgLog(16, _T("Error"), _TF("{1}\n\nTip: Try opening another video or restart your modem to change IP.", $sErrMsg))
             ExitLoop
         EndIf
 
         _AppSoundPlay(@ScriptDir & "\sounds\ok.wav")
-        Local $sAction = _PlayInternal($sUrl, $sTitle, $bAudioOnly, $hLoading, True, $sID) ; True = Allow AutoPlay toggle
+        $g_sYTClientUsed = $sUsedLabel
+        Local $sAction = _PlayInternal($sUrl, $sTitle, $bAudioOnly, $hLoading, True, $sID)
+        $g_sYTClientUsed = ""
 
-        ; Play queue: when the song ends by itself (or the user asks for the next one) the queue goes first
         If $sAction = "NEXT" Or ($g_bTrackEnded And ($sAction = "FINISHED" Or $sAction = "CLOSE")) Then
             If _Queue_TakeNext($bFromQueue, $sQID, $sQTitle, $iCurrentIndex, $iResumeIndex, $iCurrentIndex + 1) Then ContinueLoop
         EndIf
@@ -4752,11 +4897,9 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
         If $sAction = "NEXT" Or ($sAction = "FINISHED" And $g_bAutoPlay) Then
             $iCurrentIndex += 1
         ElseIf $sAction = "BACK" Then
-            If Not $bFromQueue Then $iCurrentIndex -= 1 ; a song from the queue just starts again
+            If Not $bFromQueue Then $iCurrentIndex -= 1
         Elseif $sAction = "RESTART" Then
-            ; Do nothing, loop will restart with same index
         Else
-            ; "STOP", "CLOSE", or "FINISHED" (if auto-play is off)
             ExitLoop
         EndIf
     WEnd
@@ -4770,13 +4913,9 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
     EndIf
 EndFunc
 
-; $hParentGui (tùy chọn): cửa sổ đã mở hộp thoại này (ví dụ giao diện Playing khi tải
-; nhạc đang nghe). Truyền vào để hộp thoại Download và hộp thoại tiến trình bên trong nó
-; thuộc sở hữu (owned) của cửa sổ đó, nhờ vậy Windows sẽ tự động kích hoạt lại đúng cửa
-; sổ gốc khi hộp thoại này đóng, thay vì người dùng bị trôi dạt sang một giao diện khác.
 Func _ShowDownloadDialog($sID, $sTitle, $hParentGui = 0)
     Local $sUrl = _VideoLink($sID)
-    Local $hDLGui = GUICreate(_T("Download Options"), 400, 200, -1, -1, -1, -1, $hParentGui)
+    Local $hDLGui = GUICreate(_T("Download Options"), 400, 230, -1, -1, -1, -1, $hParentGui)
     GUISetBkColor($COLOR_BLUE)
 
     GUICtrlCreateLabel(_T("Select Format :"), 10, 20, 180, 20)
@@ -4798,8 +4937,11 @@ Func _ShowDownloadDialog($sID, $sTitle, $hParentGui = 0)
     GUICtrlSetData(-1, _TL("No numbering|No numbering and create subdirectory|Numbering|Numbering and create subdirectory"), _T("No numbering"))
     GUICtrlSetState(-1, $GUI_DISABLE)
 
-    Local $btn_DownloadNow = GUICtrlCreateButton(_T("Download (Alt+D)"), 10, 140, 255, 40)
-    Local $btn_CancelNow = GUICtrlCreateButton(_T("Cancel"), 275, 140, 115, 40) ; Cancel next to Download: closes this dialog
+    Local $chk_split_chapters = GUICtrlCreateCheckbox(_T("Split into chapters (one file per chapter)"), 10, 140, 380, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+
+    Local $btn_DownloadNow = GUICtrlCreateButton(_T("Download (Alt+D)"), 10, 175, 255, 40)
+    Local $btn_CancelNow = GUICtrlCreateButton(_T("Cancel"), 275, 175, 115, 40)
 
     Local $hDummyEscDLNow = GUICtrlCreateDummy()
     Local $aAccelDLNow[2][2] = [["!d", $btn_DownloadNow], ["{ESC}", $hDummyEscDLNow]]
@@ -4854,6 +4996,10 @@ Func _ShowDownloadDialog($sID, $sTitle, $hParentGui = 0)
                 $sFmt &= " --audio-quality " & $iKbps & "k"
             EndIf
 
+            If GUICtrlRead($chk_split_chapters) = $GUI_CHECKED Then
+                $sFmt &= " --split-chapters -o ""chapter:%(section_number)02d - %(section_title)s.%(ext)s"""
+            EndIf
+
             Local $sFinalDownloadPath = $g_sDownloadPath
             If StringStripWS($sFinalDownloadPath, 3) = "" Then $sFinalDownloadPath = @ScriptDir & "\download"
             If Not FileExists($sFinalDownloadPath) Then DirCreate($sFinalDownloadPath)
@@ -4862,16 +5008,14 @@ Func _ShowDownloadDialog($sID, $sTitle, $hParentGui = 0)
             WEnd
             Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- "' & $sUrl & '"'
 
-            ; Ẩn hộp thoại tùy chọn và mở một hộp thoại tiến trình riêng thay vì
-            ; để lại giao diện tùy chọn bị vô hiệu hóa/trống rỗng.
-            _AppSoundPlay(@ScriptDir & "\sounds\download-started.wav") ; Âm thanh báo bắt đầu tải
+            _AppSoundPlay(@ScriptDir & "\sounds\download-started.wav")
             GUISetState(@SW_HIDE, $hDLGui)
             Local $sDLOut = "", $sDLErr = ""
             Local $sDLSnapshot2 = _ListFilesRecursive($sFinalDownloadPath)
             Local $bDLNowDone = _RunTaskWithProgressDialog($sCmd, _T("Downloading"), _TF("Downloading ""{1}""...", $sTitle), $sDLOut, $sDLErr, $hParentGui, $sFinalDownloadPath, True)
             GUIDelete($hDLGui)
             If Not $bDLNowDone Then
-                If IsHWnd($hParentGui) Then WinActivate($hParentGui) ; Đảm bảo quay lại đúng giao diện gốc (vd. Playing) sau khi hủy
+                If IsHWnd($hParentGui) Then WinActivate($hParentGui)
                 Return
             EndIf
 _DLSound_Stop()
@@ -4880,7 +5024,7 @@ _AppSoundPlay(@ScriptDir & "\sounds\download_finish.wav")
             ExitLoop
         EndIf
     WEnd
-    If IsHWnd($hParentGui) Then WinActivate($hParentGui) ; Đảm bảo quay lại đúng giao diện gốc khi đóng bằng Esc/X
+    If IsHWnd($hParentGui) Then WinActivate($hParentGui)
 EndFunc
 
 Func playmedia($url)
@@ -4891,16 +5035,10 @@ Func playaudio($url)
     _PlayYoutubeLink($url, True)
 EndFunc
 
-; Dùng chung cho "Play" và "Play as Audio" khi người dùng nhập link (hoặc link lấy từ clipboard).
-; Lấy link stream giống hệt luồng phát từ kết quả tìm kiếm (_PlayLoop) để phát nhanh và tua mượt:
-;  - dùng ID video thay vì nguyên link (bỏ &list=, &t=, &pp=... trong link dán vào),
-;  - cùng định dạng và cùng player-client (android, ios) -> nhận được luồng mp4 trực tiếp, tua tốt,
-;  - lấy tiêu đề và link stream trong CÙNG MỘT lần gọi yt-dlp (trước đây phải gọi hai lần liên tiếp).
 Func _PlayYoutubeLink($url, $bAudioOnly = False)
     $url = StringStripWS($url, 3)
-    If _IsSoundCloudLink($url) Then $bAudioOnly = True ; SoundCloud has no video
+    If _IsSoundCloudLink($url) Then $bAudioOnly = True
 
-    ; Update existing player info or show status if GUI exists
     Local $hLoading = 0
     If IsHWnd($hPlayGui) Then
         GUICtrlSetData($g_lblPlayerInfo, _Ternary($bAudioOnly, _T("Loading audio..."), _T("Loading video...")))
@@ -4915,7 +5053,6 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
 
     _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
 
-    ; Ưu tiên truyền ID video (giống luồng tìm kiếm); link lạ (không lấy được ID) thì truyền nguyên link
     Local $sTarget = $url
     Local $sVideoID = _GetYoutubeID($url)
     If StringRegExp($sVideoID, "^[A-Za-z0-9_-]{11}$") Then $sTarget = $sVideoID
@@ -4923,18 +5060,16 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
     Local $sTitle = "", $sDLink = "", $sErr = ""
     Local $bCancel = False
 
-    ; Lần 1: cấu hình giống luồng tìm kiếm. Lần 2 (chỉ khi lần 1 không ra link): cấu hình mặc định của yt-dlp
-    For $iTry = 1 To 2
-        Local $sFormat, $sClientArg
-        If $iTry = 1 Then
-            $sFormat = _Ternary($bAudioOnly, "bestaudio/best", "best[ext=mp4]/best/bv*[height<=1080]+ba/b")
-            $sClientArg = ' --extractor-args "youtube:player-client=android,ios"'
-        Else
-            $sFormat = _Ternary($bAudioOnly, "bestaudio/best", "best/bv*[height<=1080]+ba/b")
-            $sClientArg = ''
-        EndIf
+    ; The loading sound keeps playing while every client is tried; it is stopped only after the loop.
+    Local $aClientChain = _YT_GetClientChain($sTarget)
+    Local $bTestStreams = (UBound($aClientChain) > 1)
+    Local $sUsedClient = "", $sFallbackLink = "", $sFallbackTitle = "", $sFallbackClient = ""
+    Local $sFormatArg = _YT_PlayFormatArg($sTarget, $bAudioOnly)
 
-        Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' --print title --print urls -f "' & $sFormat & '" --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & $sClientArg & ' --encoding utf-8 -- "' & $sTarget & '""'
+    For $iTry = 0 To UBound($aClientChain) - 1
+        Local $sClientArg = _YT_ClientArg($aClientChain[$iTry], Not $bAudioOnly)
+
+        Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' --print title --print urls ' & $sFormatArg & ' --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & $sClientArg & ' --encoding utf-8 -- "' & $sTarget & '""'
         Local $pid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
         Local $bData = Binary("")
         $sErr = ""
@@ -4954,8 +5089,8 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
         If $bCancel Then ExitLoop
         $bData &= StdoutRead($pid, False, True)
         $sErr &= StderrRead($pid)
+        _LogProcErr("_PlayYoutubeLink", $sErr)
 
-        ; Dòng đầu = tiêu đề, các dòng sau = link stream (1 dòng, hoặc 2 dòng video + audio)
         Local $aLines = StringSplit(StringReplace(BinaryToString($bData, 4), @CR, ""), @LF, 2)
         $sTitle = ""
         $sDLink = ""
@@ -4966,8 +5101,40 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
                 If $sLine <> "" Then $sDLink &= ($sDLink = "" ? "" : @LF) & $sLine
             Next
         EndIf
-        If $sDLink <> "" Then ExitLoop
+        If $sDLink <> "" Then
+            If Not $bTestStreams Then
+                $sUsedClient = $aClientChain[$iTry]
+                ExitLoop
+            EndIf
+            Local $sProbeInfo = "", $vProbeCancel = False
+            Local $iProbe = _YT_ProbeUrls($sDLink, $vProbeCancel, False, $sProbeInfo, $iTry > 0)
+            If $iProbe = -1 Then
+                $bCancel = True
+                ExitLoop
+            EndIf
+            If $iProbe = 1 Then
+                _YT_Log($sTarget, $aClientChain[$iTry], $sProbeInfo & ", USED")
+                $sUsedClient = $aClientChain[$iTry]
+                ExitLoop
+            EndIf
+            _YT_Log($sTarget, $aClientChain[$iTry], $sProbeInfo & ", skipped, next client")
+            If $sFallbackLink = "" Then
+                $sFallbackLink = $sDLink
+                $sFallbackTitle = $sTitle
+                $sFallbackClient = $aClientChain[$iTry]
+            EndIf
+            $sDLink = ""
+            $sTitle = ""
+        ElseIf $bTestStreams Then
+            _YT_Log($sTarget, $aClientChain[$iTry], "yt-dlp gave no stream, next client")
+        EndIf
     Next
+    If $sDLink = "" And Not $bCancel And $sFallbackLink <> "" Then
+        _YT_Log($sTarget, $sFallbackClient, "no client passed the test, using the first stream anyway")
+        $sDLink = $sFallbackLink
+        $sTitle = $sFallbackTitle
+        $sUsedClient = $sFallbackClient
+    EndIf
 
     DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
 
@@ -4979,9 +5146,10 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
     If $sDLink <> "" Then
         _AppSoundPlay(@ScriptDir & "\sounds\ok.wav")
         Local $id = _GetYoutubeID($url)
-        If $id = "" And _IsWebLink($url) Then $id = $url ; other sites: the full link is the id (like the search results)
+        If $id = "" And _IsWebLink($url) Then $id = $url
         Local $sPlayAct = ""
-        Local $bSC = _IsSoundCloudLink($url) ; the window title (read by NVDA+T) names the site
+        Local $bSC = _IsSoundCloudLink($url)
+        If _YT_IsYouTubeTarget($sTarget) Then $g_sYTClientUsed = _YT_ClientLabel($sUsedClient)
         If $bAudioOnly Then
             If $sTitle = "" Then $sTitle = _Ternary($bSC, _T("SoundCloud Audio"), _T("YouTube Audio"))
             _AddHistory($id, $sTitle)
@@ -4991,13 +5159,13 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
             _AddHistory($id, $sTitle)
             $sPlayAct = _PlayInternal($sDLink, $sTitle, False, $hLoading, False, $id)
         EndIf
-        ; Songs added to the play queue while this link was playing: they play when it ends by itself
+        $g_sYTClientUsed = ""
         If $g_iQueueCount > 0 And ($sPlayAct = "NEXT" Or ($g_bTrackEnded And ($sPlayAct = "FINISHED" Or $sPlayAct = "CLOSE"))) Then _PlayLoop(-1, $bAudioOnly, True)
     Else
         If $hLoading <> 0 Then GUIDelete($hLoading)
         Local $sErrMsg = _Ternary($bAudioOnly, _T("Cannot get audio stream from this link."), _T("Cannot get video stream from this link."))
         If $sErr <> "" Then $sErrMsg &= " " & _TF("Details: {1}", StringLeft(StringStripWS($sErr, 3), 100))
-        MsgBox(16, _T("Error"), $sErrMsg)
+        _MsgLog(16, _T("Error"), $sErrMsg)
     EndIf
 EndFunc
 
@@ -5039,37 +5207,30 @@ Func _ListenToAudioFile()
     WEnd
 EndFunc
 
-; "Add File": pick a single audio (or .mp4) file and just play that one file.
-; No n/b navigation here - this is a single-track playback.
 Func _AddSingleAudioFile()
     Local $sFilter = "Supported Media Files (*.mp3;*.m4a;*.wav;*.ogg;*.flac;*.aac;*.wma;*.opus;*.mp4)|" & _
         "MP3 Audio (*.mp3)|M4A Audio (*.m4a)|WAV Audio (*.wav)|OGG Audio (*.ogg)|" & _
         "FLAC Audio (*.flac)|AAC Audio (*.aac)|WMA Audio (*.wma)|OPUS Audio (*.opus)|MP4 Video/Audio (*.mp4)"
     Local $sFile = FileOpenDialog(_T("Select an audio file to listen to"), @MyDocumentsDir, $sFilter, 1)
-    If @error Then Return ; user cancelled the dialog
+    If @error Then Return
 
-    ; Defensive validation, in case the user typed a filename with an unsupported extension
     Local $aExtMatch = StringRegExp($sFile, "\.([A-Za-z0-9]+)$", 3)
     Local $sExt = (UBound($aExtMatch) > 0) ? StringLower($aExtMatch[0]) : ""
     If Not StringInStr($g_sSupportedAudioExts, "." & $sExt & ";") Then
-        MsgBox(16, _T("Unsupported Format"), _T("This audio format is not supported.") & @CRLF & _T("Supported formats: MP3, M4A, WAV, OGG, FLAC, AAC, WMA, OPUS, MP4."))
+        _MsgLog(16, _T("Unsupported Format"), _T("This audio format is not supported.") & @CRLF & _T("Supported formats: MP3, M4A, WAV, OGG, FLAC, AAC, WMA, OPUS, MP4."))
         Return
     EndIf
 
     _PlayLocalAudioFile($sFile)
 EndFunc
 
-; Phát MỘT file cục bộ bằng giao diện "Listen to Audio File" (không có phím n/b).
-; Dùng chung cho "Add File..." và nút Play trong hộp thoại tải xuống hoàn tất.
 Func _PlayLocalAudioFile($sFile)
-    ; Get file name (without path/extension) to use as the track title
     Local $aNameMatch = StringRegExp($sFile, "([^\\\/]+)$", 3)
     Local $sTitle = (UBound($aNameMatch) > 0) ? $aNameMatch[0] : $sFile
     $sTitle = StringRegExpReplace($sTitle, "\.[A-Za-z0-9]+$", "")
 
     _Recent_AddFile($sFile)
 
-    ; Single file loaded directly - n/b navigation must stay OFF
     $g_bLocalPlaylistMode = False
 
     Local $hLoading = 0
@@ -5088,15 +5249,12 @@ Func _PlayLocalAudioFile($sFile)
     _PlayInternal($sFile, $sTitle, True, $hLoading, False, $sFile, True)
 EndFunc
 
-; "Add Folder": scan a folder for supported audio files and start a playlist.
-; While this playlist is playing, "n" = next file, "b" = previous file.
 Func _AddAudioFolder()
     Local $sFolder = FileSelectFolder(_T("Select a folder containing audio files"), @MyDocumentsDir)
-    If @error Then Return ; user cancelled the dialog
+    If @error Then Return
     _OpenAudioFolder($sFolder, "")
 EndFunc
 
-; Quet thu muc va phat danh sach. $sStartFile = bai bat dau (vd bai dang nghe do lan truoc), "" = bai dau tien.
 Func _OpenAudioFolder($sFolder, $sStartFile = "")
     While StringLen($sFolder) > 3 And StringRight($sFolder, 1) = "\"
         $sFolder = StringTrimRight($sFolder, 1)
@@ -5107,7 +5265,7 @@ Func _OpenAudioFolder($sFolder, $sStartFile = "")
 
     Local $sSearch = FileFindFirstFile($sFolder & "\*.*")
     If $sSearch = -1 Then
-        MsgBox(48, _T("Empty Folder"), _T("No files were found in the selected folder."))
+        _MsgLog(48, _T("Empty Folder"), _T("No files were found in the selected folder."))
         Return
     EndIf
 
@@ -5115,8 +5273,6 @@ Func _OpenAudioFolder($sFolder, $sStartFile = "")
         Local $sName = FileFindNextFile($sSearch)
         If @error Then ExitLoop
 
-        ; @extended = 1 means this entry is a subfolder - skip it, only look
-        ; at files directly inside the chosen folder
         If @extended Then ContinueLoop
 
         Local $aExtMatch = StringRegExp($sName, "\.([A-Za-z0-9]+)$", 3)
@@ -5130,7 +5286,7 @@ Func _OpenAudioFolder($sFolder, $sStartFile = "")
     FileClose($sSearch)
 
     If $g_iLocalPlaylistCount = 0 Then
-        MsgBox(48, _T("No Audio Files"), _T("No supported audio files were found in this folder.") & @CRLF & _T("Supported formats: MP3, M4A, WAV, OGG, FLAC, AAC, WMA, OPUS, MP4."))
+        _MsgLog(48, _T("No Audio Files"), _T("No supported audio files were found in this folder.") & @CRLF & _T("Supported formats: MP3, M4A, WAV, OGG, FLAC, AAC, WMA, OPUS, MP4."))
         Return
     EndIf
 
@@ -5153,17 +5309,12 @@ Func _OpenAudioFolder($sFolder, $sStartFile = "")
     $g_sLocalPlaylistFolder = ""
 EndFunc
 
-; Drives playback through a folder-loaded playlist. Pressing "n" inside the
-; player moves to the next file, "b" moves to the previous one; the track
-; also auto-advances to the next file when one finishes (unless Repeat is on).
 Func _PlayLocalFolder($iIndex)
     While 1
         If $iIndex < 0 Then
-            ; Before the first track (pressed 'b' at the first track) - wrap around to the last track
             _ReportStatus(_T("Back to the last track"))
             $iIndex = $g_iLocalPlaylistCount - 1
         ElseIf $iIndex >= $g_iLocalPlaylistCount Then
-            ; Past the last track - wrap around and play the first track again
             _ReportStatus(_T("Back to the first track"))
             $iIndex = 0
         EndIf
@@ -5173,7 +5324,7 @@ Func _PlayLocalFolder($iIndex)
         Local $sTitle = (UBound($aNameMatch) > 0) ? $aNameMatch[0] : $sFile
         $sTitle = StringRegExpReplace($sTitle, "\.[A-Za-z0-9]+$", "")
 
-        If $g_sLocalPlaylistFolder <> "" Then _Recent_AddFolder($g_sLocalPlaylistFolder, $sFile) ; nho bai dang nghe cua thu muc
+        If $g_sLocalPlaylistFolder <> "" Then _Recent_AddFolder($g_sLocalPlaylistFolder, $sFile)
 
         Local $hLoading = 0
         If Not IsHWnd($hPlayGui) Then
@@ -5188,7 +5339,7 @@ Func _PlayLocalFolder($iIndex)
             GUICtrlSetData($g_hStatusLabel, _TF("Loading {1}...", $sTitle))
         EndIf
 
-        $g_bLocalPlaylistMode = True ; keep n/b navigation enabled through the whole session
+        $g_bLocalPlaylistMode = True
         Local $sAction = _PlayInternal($sFile, $sTitle, True, $hLoading, False, $sFile, True)
 
         If $sAction = "NEXT" Or $sAction = "FINISHED" Then
@@ -5200,9 +5351,7 @@ Func _PlayLocalFolder($iIndex)
         ElseIf $sAction = "LAST" Then
             $iIndex = $g_iLocalPlaylistCount - 1
         ElseIf $sAction = "RESTART" Then
-            ; Repeat is on - stay on the same track
         Else
-            ; "STOP" / "CLOSE"
             ExitLoop
         EndIf
     WEnd
@@ -5213,39 +5362,33 @@ EndFunc
 Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAutoPlayToggle = False, $sID = "", $bLocalFile = False, $bPodcast = False)
     $g_bTrackEnded = False
     Local $bPod = $bPodcast
-    If $bPod Then $bLocalFile = True ; podcast episodes use the same guards as local audio files (no YouTube-only features)
+    If $bPod Then $bLocalFile = True
     Local $iWidth = 640, $iHeight = 360
     Local $aHelpLines = 0
     If $bAudioOnly Then
-        ; Audio only: there is no video, so the black area shows an on-screen keyboard guide
         $aHelpLines = _GetPlayerHelpLines($bLocalFile, $allowAutoPlayToggle)
         $iWidth = 560
         $iHeight = Ceiling(UBound($aHelpLines) / 2) * 17 + 40
         If $iHeight < 150 Then $iHeight = 150
     EndIf
-    Local $iStripH = ($bAudioOnly ? 92 : 114) ; height of the text strip under the video area
+    Local $iStripH = ($bAudioOnly ? 92 : 114)
 
     If Not IsHWnd($hPlayGui) Then
         $g_sCurrentVideoTitle = $sTitle
-        ; Sử dụng style tiêu chuẩn hơn để Menu Bar hiển thị tốt nhất
         $hPlayGui = GUICreate($sTitle, $iWidth, $iHeight + $iStripH, -1, -1, BitOR($WS_OVERLAPPEDWINDOW, $WS_CLIPCHILDREN), $WS_EX_TOPMOST)
 
-        ; Tạo loading dialog NGAY TẠI ĐÂY nếu chưa có
         If $hLoading = 0 Then
             $hLoading = GUICreate(_T("Playing"), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), $hPlayGui)
             GUICtrlCreateLabel(_T("Loading stream, please wait..."), 10, 25, 230, 30, $SS_CENTER)
             GUISetBkColor(0xFFFFFF, $hLoading)
             GUISetState(@SW_SHOW, $hLoading)
 
-            ; Phát âm thanh loading
             _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
         EndIf
 
         GUISetBkColor(0x000000, $hPlayGui)
         GUISwitch($hPlayGui)
 
-        ; Tạo Menu Bar - Không dùng biến Local để tránh nhầm lẫn, dùng biến Global đã khai báo
-        ; (Local audio files: no Options menu bar for this feature)
         $menu_item_chapters = -1
         $menu_item_voice = -1
         If $bPod Then
@@ -5254,7 +5397,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             $menu_item_goto = GUICtrlCreateMenuItem(_T("&Go to Time... (Ctrl+G)"), $hMenu_PodOptions)
             $menu_item_chapters = GUICtrlCreateMenuItem(_T("Chapters... (H)"), $hMenu_PodOptions)
             $menu_item_voice = GUICtrlCreateMenuItem(_T("Voice enhancement... (Ctrl+Shift+V)"), $hMenu_PodOptions)
-            GUICtrlCreateMenuItem("", $hMenu_PodOptions) ; Separator
+            GUICtrlCreateMenuItem("", $hMenu_PodOptions)
             $menu_item_sleeptimer = GUICtrlCreateMenuItem(_T("Sleep T&imer..."), $hMenu_PodOptions)
             $menu_item_download = -1
             $menu_item_channel = -1
@@ -5306,15 +5449,13 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             EndIf
 
             $menu_item_goto = GUICtrlCreateMenuItem(_T("&Go to Time... (Ctrl+G)"), $hMenu_Options)
-            $menu_item_fileinfo = -1 ; File Information removed from the online listening interface
+            $menu_item_fileinfo = -1
 
-            ; NEW FEATURE Tính năng Sleep Timer vào Menu
-            GUICtrlCreateMenuItem("", $hMenu_Options) ; Separator
+            GUICtrlCreateMenuItem("", $hMenu_Options)
             $menu_item_chapters = GUICtrlCreateMenuItem(_T("Chapters... (H)"), $hMenu_Options)
             $menu_item_voice = GUICtrlCreateMenuItem(_T("Voice enhancement... (Ctrl+Shift+V)"), $hMenu_Options)
             $menu_item_sleeptimer = GUICtrlCreateMenuItem(_T("Sleep T&imer..."), $hMenu_Options)
 
-            ; Vẽ lại thanh menu để đảm bảo hiển thị
             _GUICtrlMenu_DrawMenuBar($hPlayGui)
         Else
             $menu_item_download = -1
@@ -5339,21 +5480,18 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             $menu_item_sleeptimer = -1
         EndIf
 
-        ; Sử dụng phương thức gọi DLL trực tiếp (Direct libvlc) để tránh NVDA đọc %
         If Not _VLC_Direct_Init() Then
             if $hLoading <> 0 Then GUIDelete($hLoading)
-            MsgBox(16, _T("Error"), _T("Could not initialize libvlc.dll. Please ensure VLC DLLs are present in the lib folder."))
+            _MsgLog(16, _T("Error"), _T("Could not initialize libvlc.dll. Please ensure VLC DLLs are present in the lib folder."))
             GUIDelete($hPlayGui)
             $hPlayGui = 0
             Return ""
         EndIf
 
-        ; Tạo một cửa sổ con giả để VLC có thể render nếu cần (nhưng không dùng ActiveX)
         $oVLCCtrl = GUICtrlCreateLabel("", 0, 0, $iWidth, $iHeight)
         Local $hVlcContainer = GUICtrlGetHandle($oVLCCtrl)
         DllCall($hVLC_Dll, "none:cdecl", "libvlc_media_player_set_hwnd", "ptr", $oVLC_Player, "hwnd", $hVlcContainer)
 
-        ; Text strip under the video area: title, state/position, last action, repeat/auto
         $g_lblPlayerInfo = GUICtrlCreateLabel(_TF("Playing: {1}", $sTitle), 10, $iHeight + 4, $iWidth - 20, 40, $SS_NOPREFIX)
         GUICtrlSetFont(-1, 11, 800, 0, "Segoe UI")
         GUICtrlSetColor(-1, 0xFFFFFF)
@@ -5361,11 +5499,10 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         $g_lblTimeInfo = GUICtrlCreateLabel("", 10, $iHeight + 48, $iWidth - 20, 20, $SS_NOPREFIX)
         GUICtrlSetFont(-1, 10, 800, 0, "Segoe UI")
         GUICtrlSetColor(-1, 0x00FF00)
-        GUICtrlSetState(-1, $GUI_HIDE) ; Ẩn dòng "Playing  00:00/00:00  Volume: xx%  Speed: x.xx" theo yêu cầu
+        GUICtrlSetState(-1, $GUI_HIDE)
         $g_sLastTimeInfo = ""
         $g_lblHint = 0
 
-        ; Kept disabled on purpose: it is used for focus masking (ControlFocus)
         $g_hStatusLabel = GUICtrlCreateLabel("", 10, $iHeight + 70, $iWidth - 190, 20)
         GUICtrlSetState(-1, $GUI_DISABLE)
         GUICtrlSetFont(-1, 10, 800)
@@ -5373,18 +5510,17 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
 
         $g_lblRepeat = GUICtrlCreateLabel(_T("Repeat: OFF"), $iWidth - 170, $iHeight + 70, 80, 18)
         GUICtrlSetColor(-1, 0xFFFF00)
-        GUICtrlSetState(-1, $GUI_HIDE) ; Ẩn dòng "Repeat: OFF/ON" theo yêu cầu
+        GUICtrlSetState(-1, $GUI_HIDE)
 
         $g_lblAuto = GUICtrlCreateLabel(_T("Auto: ON"), $iWidth - 80, $iHeight + 70, 70, 18)
         GUICtrlSetColor(-1, 0xFFFF00)
 
         GUISetState(@SW_SHOW, $hPlayGui)
 
-        ; Initialize Hidden Controls and Accelerators
         $hDummySpace = GUICtrlCreateDummy()
         $hDummyEnter = GUICtrlCreateDummy()
         $hDummyN = GUICtrlCreateDummy()
-        $hDummyB = GUICtrlCreateDummy() ; "b": previous file (folder playlist only)
+        $hDummyB = GUICtrlCreateDummy()
         $hDummyUp = GUICtrlCreateDummy()
         $hDummyDown = GUICtrlCreateDummy()
         $hDummyLeft = GUICtrlCreateDummy()
@@ -5419,51 +5555,42 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         $hDummyCtrlShiftE = GUICtrlCreateDummy()
         $hDummyEsc = GUICtrlCreateDummy()
         $hDummyG = GUICtrlCreateDummy()
-        $hDummyAltO = GUICtrlCreateDummy() ; Dùng để gọi Menu an toàn
+        $hDummyAltO = GUICtrlCreateDummy()
 
-        $hDummyAltB = GUICtrlCreateDummy() ; Alt+B: Open Browser
-        $hDummyAltG = GUICtrlCreateDummy() ; Alt+G: Go Channel
-        $hDummyAltLeft = GUICtrlCreateDummy() ; Alt+Left: Rewind 1 minute
-        $hDummyAltRight = GUICtrlCreateDummy() ; Alt+Right: Forward 1 minute
+        $hDummyAltB = GUICtrlCreateDummy()
+        $hDummyAltG = GUICtrlCreateDummy()
+        $hDummyAltLeft = GUICtrlCreateDummy()
+        $hDummyAltRight = GUICtrlCreateDummy()
 
-        ; New hotkeys for selection and actions
         $hDummyBracketLeft = GUICtrlCreateDummy()
         $hDummyBracketRight = GUICtrlCreateDummy()
         $hDummyCtrlS = GUICtrlCreateDummy()
         $hDummyCtrlK = GUICtrlCreateDummy()
         $hDummyCtrlC = GUICtrlCreateDummy()
         $hDummyCtrlShiftC = GUICtrlCreateDummy()
-        $hDummyCtrlShiftD = GUICtrlCreateDummy() ; Ctrl+Shift+D: Description
+        $hDummyCtrlShiftD = GUICtrlCreateDummy()
 
-        ; Re-initialize empty Dummy as a "black hole" to block Right-Click Menu / Shift+F10
         $hDummyApps = GUICtrlCreateDummy()
 
-        ; "I" key: show information about the currently playing file
         $hDummyI = GUICtrlCreateDummy()
 
-        ; "C" key: copy the title of the current track to the clipboard (no dialog)
         $hDummyC = GUICtrlCreateDummy()
 
-        ; Ctrl+Home / Ctrl+End: jump to first/last track (folder playlist only)
         $hDummyCtrlHome = GUICtrlCreateDummy()
         $hDummyCtrlEnd = GUICtrlCreateDummy()
 
-        ; Ctrl+Alt+T: mở Video Transcript
         $hDummyCtrlAltT = GUICtrlCreateDummy()
 
-        ; Ctrl+Alt+L: View Lyrics
         $hDummyCtrlAltL = GUICtrlCreateDummy()
 
-        ; Ctrl+Q: add this song to the play queue / Ctrl+Shift+Q: open the play queue
         $hDummyCtrlQ = GUICtrlCreateDummy()
         $hDummyCtrlShiftQ = GUICtrlCreateDummy()
-        $hDummyEq = GUICtrlCreateDummy() ; Ctrl+E: Equalizer
-        $hDummyChapNext = GUICtrlCreateDummy() ; Page Down: next chapter
-        $hDummyChapPrev = GUICtrlCreateDummy() ; Page Up: previous chapter
-        $hDummyChapList = GUICtrlCreateDummy() ; H: list of chapters
-        $hDummyVoice = GUICtrlCreateDummy() ; Ctrl+Shift+V: voice enhancement
+        $hDummyEq = GUICtrlCreateDummy()
+        $hDummyChapNext = GUICtrlCreateDummy()
+        $hDummyChapPrev = GUICtrlCreateDummy()
+        $hDummyChapList = GUICtrlCreateDummy()
+        $hDummyVoice = GUICtrlCreateDummy()
 
-        ; Phim co dinh (1-9 = nhay den 10%-90%, phim Menu chuot phai bi chan) + phim tuy chinh (Settings > Shortcuts)
         Local $aFixedPlay[11][2] = [ _
             ["1", $hDummy1], ["2", $hDummy2], ["3", $hDummy3], ["4", $hDummy4], ["5", $hDummy5], _
             ["6", $hDummy6], ["7", $hDummy7], ["8", $hDummy8], ["9", $hDummy9], _
@@ -5479,16 +5606,13 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         $g_sLastTimeInfo = ""
     EndIf
 
-    ; Reset selection on new track
     $g_fSelectionStart = -1
     $g_fSelectionEnd = -1
 
-    ; Clear any pending messages before starting
     While GUIGetMsg() <> 0
         Sleep(10)
     WEnd
 
-    ; Use direct DLL calls to play music (Prevents NVDA from reading percentage)
     If $bLocalFile And Not $bPod Then
         _VLC_Direct_Play(_PathToFileURI($sUrl))
     Else
@@ -5496,25 +5620,23 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
     EndIf
     If $hLoading = 0 Then
         GUICtrlSetData($g_hStatusLabel, _T("Loading stream..."))
-        _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009) ; SND_FILENAME | SND_ASYNC
+        _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
     EndIf
 
-    ; Give some time for stream to initialize to prevent early interruption
     Sleep(200)
     _VLC_Direct_SetVolume($g_iAppVolume)
     _VLC_Direct_SetRate($g_fPitch)
-    _VLC_ApplyEqualizer() ; the audio output exists by now: make sure the equalizer preset is active
-    _VLC_ApplyStereoMode() ; same for the audio channel mode; _VLC_StereoMode_Retry in the loop re-applies it if VLC dropped it
+    _VLC_ApplyEqualizer()
+    _VLC_ApplyStereoMode()
 
-    ; --- Logic Tiếp tục xem (Continue Watching) ---
     Local $bResumeOn = $bLocalFile ? $g_bResumeLocal : $g_bContinueWatching
-    If $bPod Then $bResumeOn = True ; podcast episodes always remember their position
+    If $bPod Then $bResumeOn = True
     If $bResumeOn Then
         Local $iSavedTime = $bLocalFile ? _LocalPos_Get($sID) : _GetPlaybackPosition($sID)
         If $iSavedTime > 0 Then
             Local $iWaitCount = 0
             While $iWaitCount < 50
-                If _VLC_Direct_GetState() >= 3 Then ExitLoop ; 3=Playing, 4=Paused
+                If _VLC_Direct_GetState() >= 3 Then ExitLoop
                 Sleep(100)
                 $iWaitCount += 1
             WEnd
@@ -5522,7 +5644,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             _ReportStatus(_TF("Continuing from {1}", _FormatTime($iSavedTime / 1000)))
         EndIf
     EndIf
-    ; -------------------------------------------
 
     If (Not $allowAutoPlayToggle) Or (Not $g_bAutoPlay) Then GUICtrlSetState($g_lblAuto, $GUI_HIDE)
     If $allowAutoPlayToggle And $g_bAutoPlay Then
@@ -5537,7 +5658,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
     If Not $g_bRepeat Then GUICtrlSetData($g_lblRepeat, _T("Repeat: OFF"))
     If $g_bRepeat Then GUICtrlSetData($g_lblRepeat, _T("Repeat: ON"))
 
-    ; Chapters (version 3.3): YouTube / other sites with yt-dlp, local files with ffmpeg. Podcast chapters are set by the podcast window.
     If Not $bPod Then
         If $bLocalFile Then
             _Chap_StartFile($sUrl)
@@ -5549,14 +5669,14 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
     Local $sAction = ""
     Local $bLoaded = False
     Local $iLoadStartTime = TimerInit()
-    Local $hInfoTimer = 0 ; drives the on-screen state/position line
-    Local $hPosSaveTimer = TimerInit() ; luu vi tri nghe dang do cua file cuc bo moi 10 giay
+    Local $hInfoTimer = 0
+    Local $hPosSaveTimer = TimerInit()
 
     While 1
         Local $nMsg = GUIGetMsg()
 
-        ; NEW FEATURE Logic kiểm tra hẹn giờ tắt nhạc (Sleep Timer) tắt và thoát toàn phần mềm
-        _SleepTimer_Tick() ; sleep timer (with optional fade-out), shared with the Radio
+        _SleepTimer_Tick()
+        _Seek_Flush()
 
         If $nMsg <> 0 Then
         Switch $nMsg
@@ -5564,7 +5684,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 $sAction = "CLOSE"
                 ExitLoop
 
-            ; NEW FEATURE Xử lý nhấp chuột vào Menu Sleep Timer
             Case $menu_item_sleeptimer
                 _ShowSleepTimerDialog()
 
@@ -5577,7 +5696,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             Case $menu_item_yt_sub
                 If Not $bLocalFile And Not _IsWebLink($sID) Then _YTS_SubscribeFromItem($sID, $sTitle, "video", $hPlayGui)
             Case $menu_item_channel, $hDummyAltG
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile And _IsSoundCloudLink($sID) Then
                     ShellExecute(_SC_ArtistUrl($sID))
                     ContinueLoop
@@ -5602,11 +5720,10 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 If IsArray($aMatch) Then
                     ShellExecute($aMatch[0])
                 Else
-                    MsgBox(16, _T("Error"), _T("Cannot get channel URL."))
+                    _MsgLog(16, _T("Error"), _T("Cannot get channel URL."))
                 EndIf
                 EndIf
             Case $menu_item_browser, $hDummyAltB
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                     ShellExecute(_VideoLink($sID))
                 EndIf
@@ -5633,7 +5750,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                     _ShowShareLinkDialog("facebook", $sID, $sTitle, $hPlayGui)
                 EndIf
             Case $menu_item_desc, $hDummyCtrlShiftD
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                 Local $hWaitDesc = GUICreate(_T("Loading..."), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), $hPlayGui)
                 GUICtrlCreateLabel(_T("Fetching Description..."), 10, 25, 230, 20, $SS_CENTER)
@@ -5673,7 +5789,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
             Case $menu_item_lyrics, $hDummyCtrlAltL
                 If $bLocalFile Then
-                    _ShowSongLyrics($sTitle, $hPlayGui, "") ; local file: no video id, search by its name only
+                    _ShowSongLyrics($sTitle, $hPlayGui, "")
                 Else
                     _ShowSongLyrics($sTitle, $hPlayGui, $sID)
                 EndIf
@@ -5692,7 +5808,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                     _DQ_AddNotify($sID, $sTitle, $hPlayGui, True)
                 EndIf
             Case $menu_item_queue_view, $hDummyCtrlShiftQ
-                ; A song chosen in the queue window: leave this one, the play loop takes the first song of the queue
                 If _ShowPlayQueue($hPlayGui, Not $bLocalFile) = "PLAY" Then
                     $sAction = "NEXT"
                     ExitLoop
@@ -5716,12 +5831,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 _ShowGoToTime()
 
             Case $menu_item_fileinfo, $hDummyI
-                ; Removed for the online listening interface (kept for local audio files)
                 If $bLocalFile Then
-                    Local $fCurI = _VLC_Direct_GetTime() / 1000
+                    Local $fCurI = _VLC_Direct_GetSeekBase() / 1000
                     Local $fLenI = _VLC_Direct_GetLength() / 1000
-                    ; Local audio file: announce info inline (screen-reader friendly),
-                    ; e.g. "Song Title.mp3 ;  2 seconds of 4 minutes  53 seconds;  playing;"
                     Local $aNameI = StringRegExp($sUrl, "([^\\\/]+)$", 3)
                     Local $sFileNameI = (UBound($aNameI) > 0 And Not $bPod) ? $aNameI[0] : $sTitle
                     Local $iStateI = _VLC_Direct_GetState()
@@ -5731,7 +5843,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyC
-                ; Copy the title of the track being played (silent: status message only, no dialog)
                 If $g_sCurrentVideoTitle <> "" Then
                     ClipPut($g_sCurrentVideoTitle)
                     _ReportStatus(_T("Title copied"))
@@ -5740,12 +5851,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyAltO
-                ; Gửi lệnh WM_SYSCOMMAND (0x0112) và SC_KEYMENU (0xF100) trực tiếp tới Windows
-                ; để mở Menu một cách chuẩn xác 100% không bị dội phím gây văng phần mềm.
                 DllCall("user32.dll", "lresult", "PostMessage", "hwnd", $hPlayGui, "uint", 0x0112, "wparam", 0xF100, "lparam", 79)
 
             Case $hDummyCtrlK
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                     _ShowCopyLinkDialog($sID, $hPlayGui)
                 EndIf
@@ -5757,13 +5865,11 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
                 Local $sCleanID = StringStripWS($sID, 3)
                 Local $sFinalLink = ""
-                Local $fPos = (_VLC_Direct_GetTime() / 1000)
+                Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
 
-                ; Nếu chưa đặt điểm [ thì tự động lấy thời gian hiện tại
                 Local $iStart = _Ternary(($g_fSelectionStart <> -1), Int($g_fSelectionStart), Int($fPos))
 
                 If _IsWebLink($sCleanID) Then
-                    ; Other sites (SoundCloud...): no range links, the link opens at the start time (#t=m:ss)
                     $sFinalLink = $sCleanID & "#t=" & _SC_TimeFragment($iStart)
                     If $g_fSelectionStart <> -1 Then
                         _ReportStatus(_TF("Link from start point copied: {1}", _FormatTime($iStart)))
@@ -5772,17 +5878,14 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                     EndIf
                 ElseIf $g_fSelectionEnd <> -1 Then
                     Local $iEnd = Int($g_fSelectionEnd)
-                    ; Đảo ngược nếu điểm kết thúc nhỏ hơn điểm bắt đầu
                     If $iEnd < $iStart Then
                         Local $tmp = $iStart
                         $iStart = $iEnd
                         $iEnd = $tmp
                     EndIf
-                    ; Tạo link đoạn (Range). Sử dụng link embed để trình duyệt tự động dừng ở điểm kết thúc.
                     $sFinalLink = "https://www.youtube.com/embed/" & $sCleanID & "?start=" & $iStart & "&end=" & $iEnd & "&autoplay=1"
                     _ReportStatus(_TF("Range link (Embed) copied: {1} to {2}", _FormatTime($iStart), _FormatTime($iEnd)))
                 Else
-                    ; Nếu không có điểm kết thúc, tạo link tại mốc thời gian bắt đầu
                     $sFinalLink = "https://www.youtube.com/watch?v=" & $sCleanID & "&t=" & $iStart & "s"
                     If $g_fSelectionStart <> -1 Then
                         _ReportStatus(_TF("Link from start point copied: {1}", _FormatTime($iStart)))
@@ -5799,24 +5902,20 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyBracketLeft
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
-                    ; Lấy vị trí hiện tại
-                    Local $fPos = (_VLC_Direct_GetTime() / 1000)
+                    Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
                     $g_fSelectionStart = $fPos
                     _ReportStatus(_TF("Start selection: {1}", _FormatTime($g_fSelectionStart)))
                 EndIf
 
             Case $hDummyBracketRight
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
-                    Local $fPos = (_VLC_Direct_GetTime() / 1000)
+                    Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
                     $g_fSelectionEnd = $fPos
                     _ReportStatus(_TF("End selection: {1}", _FormatTime($g_fSelectionEnd)))
                 EndIf
 
             Case $hDummyCtrlS
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                     If $g_fSelectionStart = -1 Or $g_fSelectionEnd = -1 Then
                         _ReportStatus(_T("Please set both start and end selection points."))
@@ -5832,19 +5931,19 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                     Local $iTargetSec = ($iPercent / 100) * $fDuration
 
                     _VLC_Direct_SetTime($iTargetSec * 1000)
-                    ControlFocus($hPlayGui, "", $g_hStatusLabel) ; Focus Masking
+                    ControlFocus($hPlayGui, "", $g_hStatusLabel)
 
-                    If $g_iAnnouncementMode == 1 Then ; Read percentage
+                    If $g_iAnnouncementMode == 1 Then
                         _ReportStatus($iPercent & "%")
-                    ElseIf $g_iAnnouncementMode == 2 Then ; Read time
+                    ElseIf $g_iAnnouncementMode == 2 Then
                         _ReportStatus(_FormatTime($iTargetSec))
-                    Else ; Silent
+                    Else
                         _ReportStatus(_FormatTime($iTargetSec))
                     EndIf
                 EndIf
 
             Case $hDummyP
-                Local $fCur = _VLC_Direct_GetTime() / 1000
+                Local $fCur = _VLC_Direct_GetSeekBase() / 1000
                 Local $fLen = _VLC_Direct_GetLength() / 1000
                 If $fLen > 0 Then
                     Local $iPercent = Int(($fCur / $fLen) * 100)
@@ -5909,21 +6008,18 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyCtrlHome
-                ; First File - only in folder playlist mode
                 If $g_bLocalPlaylistMode Then
                     $sAction = "FIRST"
                     ExitLoop
                 EndIf
 
             Case $hDummyCtrlEnd
-                ; Last File - only in folder playlist mode
                 If $g_bLocalPlaylistMode Then
                     $sAction = "LAST"
                     ExitLoop
                 EndIf
 
             Case $hDummyR
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                     $g_bRepeat = Not $g_bRepeat
                     GUICtrlSetData($g_lblRepeat, _Ternary($g_bRepeat, _T("Repeat: ON"), _T("Repeat: OFF")))
@@ -5932,10 +6028,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyRemaining
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                     Local $iLength = _VLC_Direct_GetLength()
-                    Local $iTime = _VLC_Direct_GetTime()
+                    Local $iTime = _VLC_Direct_GetSeekBase()
                     If $iLength > 0 Then
                         Local $iRemaining = ($iLength - $iTime) / 1000
                         If $iRemaining < 0 Then $iRemaining = 0
@@ -5944,19 +6039,12 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyShiftN
-                ; Disabled for local audio files (Listen to Audio File interface).
-                ; Previously this fired even when $bLocalFile = True, and since
-                ; _AddSingleAudioFile() ignores the "NEXT" return value, pressing
-                ; Shift+N while listening to a single local file silently closed
-                ; the player instead of doing nothing.
                 If Not $bLocalFile Or $bPod Then
                     $sAction = "NEXT"
                     ExitLoop
                 EndIf
 
             Case $hDummyShiftB
-                ; Disabled for local audio files (Listen to Audio File interface).
-                ; Same issue as Shift+N above - closed the player unexpectedly.
                 If Not $bLocalFile Or $bPod Then
                     $sAction = "BACK"
                     ExitLoop
@@ -6026,67 +6114,16 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 _ReportStatus(_TF("Speed: {1}x", $g_fPitch))
 
             Case $hDummyLeft
-                Local $fCurPos = (_VLC_Direct_GetTime() / 1000)
-                Local $fTarget = ($fCurPos - $g_iRWStep < 0) ? 0 : $fCurPos - $g_iRWStep
-
-                _VLC_Direct_SetTime($fTarget * 1000)
+                _Seek_Key(-1, $g_iRWStep)
                 ControlFocus($hPlayGui, "", $g_hStatusLabel)
-
-                If $g_iAnnouncementMode == 1 Then ; Read percentage
-                    Local $fDur = (_VLC_Direct_GetLength() / 1000)
-                    If $fDur > 0 Then
-                        _ReportStatus(Int(($fTarget / $fDur) * 100) & "%")
-                    Else
-                        _ReportStatus(_FormatTime($fTarget))
-                    EndIf
-                ElseIf $g_iAnnouncementMode == 2 Then ; Read time
-                    _ReportStatus(_FormatTime($fTarget))
-                Else ; Silent
-                    _ReportStatus(_FormatTime($fTarget))
-                EndIf
 
             Case $hDummyRight
-                Local $fCurPos = (_VLC_Direct_GetTime() / 1000)
-                Local $fDur = (_VLC_Direct_GetLength() / 1000)
-                Local $fTarget = $fCurPos + $g_iFFStep
-                If $fDur > 0 And $fTarget > $fDur Then $fTarget = $fDur
-
-                _VLC_Direct_SetTime($fTarget * 1000)
+                _Seek_Key(1, $g_iFFStep)
                 ControlFocus($hPlayGui, "", $g_hStatusLabel)
-
-                If $g_iAnnouncementMode == 1 Then ; Read percentage
-                    If $fDur > 0 Then
-                        _ReportStatus(Int(($fTarget / $fDur) * 100) & "%")
-                    Else
-                        _ReportStatus(_FormatTime($fTarget))
-                    EndIf
-                ElseIf $g_iAnnouncementMode == 2 Then ; Read time
-                    _ReportStatus(_FormatTime($fTarget))
-                Else ; Silent
-                    _ReportStatus(_FormatTime($fTarget))
-                EndIf
 
             Case $hDummyAltLeft, $hDummyAltRight
-                ; Alt+Left / Alt+Right: tua lùi / tới đúng 1 phút (60 giây)
-                Local $fCurPosAlt = (_VLC_Direct_GetTime() / 1000)
-                Local $fDurAlt = (_VLC_Direct_GetLength() / 1000)
-                Local $fTargetAlt
-                If $nMsg = $hDummyAltLeft Then
-                    $fTargetAlt = $fCurPosAlt - 60
-                    If $fTargetAlt < 0 Then $fTargetAlt = 0
-                Else
-                    $fTargetAlt = $fCurPosAlt + 60
-                    If $fDurAlt > 0 And $fTargetAlt > $fDurAlt Then $fTargetAlt = $fDurAlt
-                EndIf
-
-                _VLC_Direct_SetTime($fTargetAlt * 1000)
+                _Seek_Key(($nMsg = $hDummyAltLeft) ? -1 : 1, 60)
                 ControlFocus($hPlayGui, "", $g_hStatusLabel)
-
-                If $g_iAnnouncementMode == 1 And $fDurAlt > 0 Then ; Read percentage
-                    _ReportStatus(Int(($fTargetAlt / $fDurAlt) * 100) & "%")
-                Else ; Read time / Silent
-                    _ReportStatus(_FormatTime($fTargetAlt))
-                EndIf
 
             Case $hDummyEsc
                 $sAction = "CLOSE"
@@ -6113,14 +6150,12 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 _ShowGoToTime()
 
             Case $hDummyCtrlT
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
-                    Local $sElapsed = _FormatTime(_VLC_Direct_GetTime() / 1000)
+                    Local $sElapsed = _FormatTime(_VLC_Direct_GetSeekBase() / 1000)
                     _ReportStatus(_TF("Elapsed Time: {1}", $sElapsed))
                 EndIf
 
             Case $hDummyCtrlShiftT
-                ; Removed for local audio files (Listen to Audio File interface)
                 If Not $bLocalFile Then
                     Local $sTotal = _FormatTime(_VLC_Direct_GetLength() / 1000)
                     _ReportStatus(_TF("Total Duration: {1}", $sTotal))
@@ -6128,45 +6163,42 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         EndSwitch
         EndIf
 
-        ; --- Playback state checks: run on EVERY loop tick (even when idle,
-        ; i.e. $nMsg = 0), so the loading dialog closes and end-of-track is
-        ; detected promptly without needing a keypress first ---
         If $bLocalFile And ($g_bResumeLocal Or $bPod) And TimerDiff($hPosSaveTimer) >= 10000 Then
             $hPosSaveTimer = TimerInit()
             If _VLC_Direct_GetState() = 3 And Not $g_bTrackEnded Then
-                Local $iPosNow = _VLC_Direct_GetTime()
+                Local $iPosNow = _VLC_Direct_GetSeekBase()
                 If $iPosNow >= 3000 Then _LocalPos_Save($sID, $iPosNow, _VLC_Direct_GetLength())
             EndIf
         EndIf
 
-        ; Refresh the on-screen state / position line (twice a second, redraws only when the text changed)
         If TimerDiff($hInfoTimer) >= 500 Then
             $hInfoTimer = TimerInit()
-            _Chap_Tick() ; loads the chapters and announces a new chapter
+            _Chap_Tick()
             _UpdatePlayerTimeLabel()
             _VLC_StereoMode_Retry()
-            If $g_iPanStep <> 0 Or $g_bAutoPan Or _StereoModeUsesSession() Then _Pan_Sync() ; nhac moi bat dau / VLC doi session -> gan lai pan (toi da 1 lan/giay)
+            If $g_iPanStep <> 0 Or $g_bAutoPan Or _StereoModeUsesSession() Then _Pan_Sync()
         EndIf
 
         Local $iCurState = _VLC_Direct_GetState()
-        _AutoPan_Tick($iCurState) ; Settings > Player > Auto pan audio
-        If $iCurState = 2 Then ; Buffering
+        _AutoPan_Tick($iCurState)
+        If $iCurState = 2 Then
             If GUICtrlRead($g_hStatusLabel) <> _T("Buffering...") Then GUICtrlSetData($g_hStatusLabel, _T("Buffering..."))
         ElseIf $iCurState = 3 And GUICtrlRead($g_hStatusLabel) = _T("Buffering...") Then
-            GUICtrlSetData($g_hStatusLabel, _T("Playing"))
+            GUICtrlSetData($g_hStatusLabel, _T("Playing") & _YT_StatusSuffix())
         EndIf
 
         If Not $bLoaded And ($iCurState = 3 Or $iCurState = 5 Or $iCurState = 6 Or $iCurState = 7 Or TimerDiff($iLoadStartTime) > 30000) Then
             If $hLoading <> 0 Then GUIDelete($hLoading)
             $hLoading = 0
             $bLoaded = True
-            DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0) ; Stop loading sound
-            If $iCurState = 3 Then GUICtrlSetData($g_hStatusLabel, _T("Playing"))
+            If Not $bLocalFile Then _YT_Log($sID, "player", "VLC state " & $iCurState & " after " & Int(TimerDiff($iLoadStartTime)) & " ms")
+            DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
+            If $iCurState = 3 Then GUICtrlSetData($g_hStatusLabel, _T("Playing") & _YT_StatusSuffix())
         EndIf
 
         Local $iState = $iCurState
         If ($iState = 6 Or $iState = 5 Or $iState = 7) And $bLoaded Then
-             $g_bTrackEnded = True ; the track ended by itself (the play queue may continue)
+             $g_bTrackEnded = True
              If $g_bRepeat Then
                  $sAction = "RESTART"
              Else
@@ -6184,30 +6216,26 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         Sleep(20)
     WEnd
 
-    ; Lưu vị trí trước khi thoát (Save position before exiting)
     If $bLocalFile Then
-        ; Audio cuc bo: nho vi tri tung file (xoa neu bai da nghe het)
         If $g_bResumeLocal Or $bPod Then
             If $g_bTrackEnded Then
                 _LocalPos_Clear($sID)
             Else
-                _LocalPos_Save($sID, _VLC_Direct_GetTime(), _VLC_Direct_GetLength())
+                _LocalPos_Save($sID, _VLC_Direct_GetSeekBase(), _VLC_Direct_GetLength())
             EndIf
         EndIf
     ElseIf $g_bContinueWatching Then
         Local $iFinalState = _VLC_Direct_GetState()
-        If $iFinalState = 6 Then ; Ended
+        If $iFinalState = 6 Then
             _SavePlaybackPosition($sID, 0)
         Else
-            _SavePlaybackPosition($sID, _VLC_Direct_GetTime())
+            _SavePlaybackPosition($sID, _VLC_Direct_GetSeekBase())
         EndIf
     EndIf
 
-    ; Cleanup
-    DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0) ; Stop loading sound if still playing
+    DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
     _VLC_Direct_Stop()
     _Chap_Reset()
-    ; Roi khoi trinh phat -> pan ve 0.0 va giai phong (chuyen bai NEXT/BACK/... thi giu nguyen pan)
     If $sAction = "CLOSE" Or $sAction = "STOP" Or $sAction = "FINISHED" Then _Pan_Reset()
     If IsHWnd($hPlayGui) Then GUIDelete($hPlayGui)
     $hPlayGui = 0
@@ -6215,7 +6243,6 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
     Return $sAction
 EndFunc
 
-; On-screen line under the title: state, position / length, volume and speed
 Func _UpdatePlayerTimeLabel()
     If $g_lblTimeInfo = 0 Or Not IsHWnd($hPlayGui) Then Return
     Local $sState
@@ -6235,7 +6262,7 @@ Func _UpdatePlayerTimeLabel()
         Case Else
             $sState = _T("Ready")
     EndSwitch
-    Local $fCurT = _VLC_Direct_GetTime() / 1000
+    Local $fCurT = _VLC_Direct_GetSeekBase() / 1000
     Local $fLenT = _VLC_Direct_GetLength() / 1000
     If $fCurT < 0 Then $fCurT = 0
     Local $sTimeTxt = _FormatTime($fCurT)
@@ -6246,7 +6273,6 @@ Func _UpdatePlayerTimeLabel()
     GUICtrlSetData($g_lblTimeInfo, $sInfoTxt)
 EndFunc
 
-; Lines of the on-screen keyboard guide shown in the audio player window
 Func _GetPlayerHelpLines($bLocalFile, $bAllowAutoPlayToggle)
     Local $sHelp = _HKL("Space: Play / Pause", "play_pause") & @CRLF & _HKL("Left / Right: Rewind / Forward", "seek_back|seek_fwd") & @CRLF & _HKL("Alt+Left / Alt+Right: Rewind / Forward 1 minute", "seek_back_1m|seek_fwd_1m") & @CRLF & _HKL("Up / Down: Volume up / down", "vol_up|vol_down") & @CRLF & _HKL("Ctrl+Left / Ctrl+Right: Pan audio left / right", "pan_left|pan_right") & @CRLF & _HKL("Home / End: Restart / Jump near the end", "restart|near_end") & @CRLF & _T("1 - 9: Jump to 10% - 90% of the track") & @CRLF & _HKL("S / D / F: Slower / Normal / Faster", "slower|normal_speed|faster") & @CRLF & _HKL("- / =: Shorter / Longer seek step", "step_shorter|step_longer") & @CRLF & _HKL("P: Show percentage played", "show_percent") & @CRLF & _HKL("Ctrl+G: Go to a specific time", "goto_time") & @CRLF & _HKL("Ctrl+Alt+L: View lyrics", "lyrics") & @CRLF & _HKL("C: Copy the track title", "copy_title") & @CRLF & _HKL("Ctrl+E: Open the equalizer", "eq_dialog") & @CRLF
     If $bLocalFile Then
@@ -6262,17 +6288,12 @@ Func _GetPlayerHelpLines($bLocalFile, $bAllowAutoPlayToggle)
     EndIf
     $sHelp &= _HKL("Page Up / Page Down: Previous / Next chapter", "chapter_prev|chapter_next") & @CRLF & _HKL("H: List of chapters", "chapters") & @CRLF & _HKL("Ctrl+Shift+V: Voice enhancement", "voice") & @CRLF
     $sHelp &= _HKL("Esc: Close the player", "close_player") & @CRLF & _HKL("Ctrl+W: Exit the application", "exit_app")
-    Return StringSplit($sHelp, @LF, 2) ; 2 = no count element, 0-based array
+    Return StringSplit($sHelp, @LF, 2)
 EndFunc
 
-; NEW FEATURE Hàm GUI riêng cho tính năng Sleep Timer
-; ======================================================================
-;  RADIO: FAVORITE STATIONS (radio_favorites.dat, one station per line: name|url|codec|bitrate, UTF-8)
-; ======================================================================
-; Returns [n][5] (name, url, codec, bitrate, tags) like _Radio_SearchStations, or 0 when there is no favorite
 Func _RadioFav_Load()
     If Not FileExists($RADIO_FAV_FILE) Then Return 0
-    Local $hFile = FileOpen($RADIO_FAV_FILE, 0 + 256) ; read, UTF-8
+    Local $hFile = FileOpen($RADIO_FAV_FILE, 0 + 256)
     If $hFile = -1 Then Return 0
     Local $sData = FileRead($hFile)
     FileClose($hFile)
@@ -6303,7 +6324,7 @@ Func _RadioFav_Line($sName, $sUrl, $sCodec, $iBitrate)
 EndFunc
 
 Func _RadioFav_Save(ByRef $aFav, $iCount)
-    Local $hFile = FileOpen($RADIO_FAV_FILE, 2 + 8 + 256) ; write (erase), create path, UTF-8
+    Local $hFile = FileOpen($RADIO_FAV_FILE, 2 + 8 + 256)
     If $hFile = -1 Then Return False
     For $i = 0 To $iCount - 1
         FileWriteLine($hFile, _RadioFav_Line($aFav[$i][0], $aFav[$i][1], $aFav[$i][2], $aFav[$i][3]))
@@ -6312,14 +6333,13 @@ Func _RadioFav_Save(ByRef $aFav, $iCount)
     Return True
 EndFunc
 
-; 1 = added, 0 = it was already a favorite, -1 = the file could not be written
 Func _RadioFav_Add($sName, $sUrl, $sCodec, $iBitrate)
     Local $aFav = _RadioFav_Load()
     Local $n = IsArray($aFav) ? UBound($aFav) : 0
     For $i = 0 To $n - 1
         If $aFav[$i][1] = $sUrl Then Return 0
     Next
-    Local $hFile = FileOpen($RADIO_FAV_FILE, 1 + 8 + 256) ; append, create path, UTF-8
+    Local $hFile = FileOpen($RADIO_FAV_FILE, 1 + 8 + 256)
     If $hFile = -1 Then Return -1
     FileWriteLine($hFile, _RadioFav_Line($sName, $sUrl, $sCodec, $iBitrate))
     FileClose($hFile)
@@ -6348,12 +6368,6 @@ Func _RadioFav_Clear()
     Return True
 EndFunc
 
-; ======================================================================
-;  RADIO: RECORDING. A second libvlc player (same libvlc instance as the Player) opens the station again and writes it to
-;  a file through VLC's own stream output (":sout" transcode), so it does not depend on the listening player.
-;  Formats = the audio formats of Download (M4A, MP3, OGG, WAV).
-; ======================================================================
-; Index of $v in $a (0 when not found), used to select the saved value in the Settings combo boxes
 Func _RadioRec_Idx(ByRef $a, $v)
     For $i = 0 To UBound($a) - 1
         If $a[$i] = $v Then Return $i
@@ -6374,7 +6388,6 @@ Func _RadioRec_SafeName($sName)
     Return $sName
 EndFunc
 
-; libvlc wants UTF-8 text; DllCall "str" would send the ANSI code page (breaks station names with accents)
 Func _VLC_Utf8Buf($s)
     Local $bBin = StringToBinary($s, 4)
     Local $tBuf = DllStructCreate("byte[" & (BinaryLen($bBin) + 1) & "]")
@@ -6388,16 +6401,13 @@ Func _VLC_AddOptionUtf8($pMedia, $sOpt)
 EndFunc
 
 Func _RadioRec_Log($sText)
-    Local $h = FileOpen($SETTINGS_DIR & "\radio_recording.log", 1 + 8 + 256)
+    Local $h = FileOpen($LOG_DIR & "\radio_recording.log", 1 + 8 + 256)
     If $h = -1 Then Return
     FileWriteLine($h, @YEAR & "-" & @MON & "-" & @MDAY & " " & @HOUR & ":" & @MIN & ":" & @SEC & "  " & $sText)
     FileClose($h)
 EndFunc
 
-; VLC stream output chain for the format / bitrate / channels / sample rate chosen in Settings > Radio.
-; $bPassthrough = True: no encoding at all, the stream is saved as it is (MPEG-TS) to be converted by ffmpeg afterwards.
 Func _RadioRec_BuildSout($sFile, $bPassthrough = False)
-    ; forward slashes + doubled % : the destination is parsed by VLC (it expands % codes like %Y)
     Local $sPath = StringReplace(StringReplace($sFile, "\", "/"), "%", "%%")
     If $bPassthrough Then Return '#std{access=file,mux=ts,dst="' & $sPath & '"}'
     Local $sCodec = "mp3", $sMux = "raw"
@@ -6419,7 +6429,6 @@ Func _RadioRec_BuildSout($sFile, $bPassthrough = False)
     Return '#transcode{' & $sTrans & '}:std{access=file,mux=' & $sMux & ',dst="' & $sPath & '"}'
 EndFunc
 
-; libvlc state of the recording player: 0 nothing, 1 opening, 2 buffering, 3 playing, 4 paused, 5 stopped, 6 ended, 7 error
 Func _RadioRec_State()
     If $g_pRecPlayer = 0 Or $hVLC_Dll = -1 Then Return 0
     Local $a = DllCall($hVLC_Dll, "int:cdecl", "libvlc_media_player_get_state", "ptr", $g_pRecPlayer)
@@ -6427,23 +6436,20 @@ Func _RadioRec_State()
     Return $a[0]
 EndFunc
 
-; True while the recording is running. False when it ended (stream ended / error) or the automatic stop time is reached.
 Func _RadioRec_Alive()
     If $g_pRecPlayer = 0 Then Return False
     If $g_iRadioRecAutoStop > 0 And TimerDiff($g_hRadioRecStart) >= $g_iRadioRecAutoStop * 60000 Then Return False
     Local $iSt = _RadioRec_State()
     If $iSt >= 1 And $iSt <= 4 Then Return True
-    If $iSt = 0 And TimerDiff($g_hRadioRecStart) < 5000 Then Return True ; right after play() the state is still 0 for a moment
+    If $iSt = 0 And TimerDiff($g_hRadioRecStart) < 5000 Then Return True
     _RadioRec_Log("Recording ended, VLC state " & $iSt & " (" & $g_sRadioRecStation & ")")
     Return False
 EndFunc
 
-; Text for a recording that could not be made
 Func _RadioRec_FailText()
     Return _T("Could not record this station.")
 EndFunc
 
-; 1 = recording started, 0 = could not start, -1 = VLC is not ready, -2 = the recording folder cannot be created
 Func _RadioRec_Start($sName, $sUrl)
     If $g_pRecPlayer <> 0 Then Return 0
     If $hVLC_Dll = -1 Or $oVLC_Inst = 0 Then Return -1
@@ -6456,8 +6462,6 @@ Func _RadioRec_Start($sName, $sUrl)
     WEnd
     Local $sStamp = @YEAR & "-" & @MON & "-" & @MDAY & " " & @HOUR & "-" & @MIN & "-" & @SEC
     Local $sFile = $sBase & "\" & _RadioRec_SafeName($sName) & " - " & $sStamp & "." & StringLower($g_sRadioRecFormat)
-    ; MP3, and any recording with a volume below 100, is made offline by ffmpeg from the untouched stream
-    ; (VLC's real-time MP3 encoder makes the music stutter, and VLC cannot change the volume of a recording)
     Local $bConv = _RadioRec_NeedConvert()
     Local $sOutFile = $sFile
     If $bConv Then $sOutFile = StringTrimRight($sFile, 4) & ".ts"
@@ -6468,7 +6472,6 @@ Func _RadioRec_Start($sName, $sUrl)
     If @error Or Not IsArray($aM) Or Not $aM[0] Then Return 0
     Local $pMedia = $aM[0]
     _VLC_AddOptionUtf8($pMedia, ":no-video")
-    ; Real-time transcoding of a network stream stutters when the buffers are small: use big ones for the recording only
     _VLC_AddOptionUtf8($pMedia, ":network-caching=5000")
     _VLC_AddOptionUtf8($pMedia, ":live-caching=5000")
     _VLC_AddOptionUtf8($pMedia, ":sout-mux-caching=3000")
@@ -6493,9 +6496,6 @@ Func _RadioRec_Start($sName, $sUrl)
     Return 1
 EndFunc
 
-; Stops the recording (VLC closes the file properly). Returns the path of the saved file, "" when nothing usable was
-; recorded (an empty file is deleted), or "@CONVERTING" when the MP3 is being made from the saved stream in the
-; background (_RadioRec_ConvPoll announces the result). Safe to call when nothing is recording.
 Func _RadioRec_Stop()
     If $g_pRecPlayer = 0 Then Return ""
     Local $sFile = $g_sRadioRecFile, $sTs = $g_sRecTsFile, $bConv = $g_bRecPassthrough
@@ -6511,7 +6511,7 @@ Func _RadioRec_Stop()
         If FileExists($sTs) And FileGetSize($sTs) > 4096 Then
             If _RadioRec_ConvStart($sTs, $sFile, $g_sRadioRecStation) Then Return "@CONVERTING"
             _RadioRec_Log("Could not start ffmpeg to convert " & $sTs)
-            Return $sTs ; the saved stream is still playable
+            Return $sTs
         EndIf
         _RadioRec_Log("Nothing usable was recorded: " & $sTs)
         If FileExists($sTs) Then FileDelete($sTs)
@@ -6523,14 +6523,11 @@ Func _RadioRec_Stop()
     Return ""
 EndFunc
 
-; True when the recording is made offline: MP3, or a recording volume below 100 (needs ffmpeg.exe)
 Func _RadioRec_NeedConvert()
     If Not FileExists($FFMPEG_PATH) Then Return False
     Return ($g_sRadioRecFormat = "MP3" Or $g_iRadioRecVolume < 100)
 EndFunc
 
-; ffmpeg turns the saved stream into the chosen format and applies the recording volume (local file to local file:
-; no network, no real-time constraints)
 Func _RadioRec_ConvStart($sTs, $sFinal, $sTitle)
     Local $sCmd = '"' & $FFMPEG_PATH & '" -hide_banner -loglevel error -y -i "' & $sTs & '" -vn'
     Switch $g_sRadioRecFormat
@@ -6545,8 +6542,6 @@ Func _RadioRec_ConvStart($sTs, $sFinal, $sTitle)
     EndSwitch
     $sCmd &= ' -ac ' & $g_iRadioRecChannels
     If $g_iRadioRecRate > 0 Then $sCmd &= ' -ar ' & $g_iRadioRecRate
-    ; Same loudness as the radio slider: the radio sends 100*(v/100)^(1/3) to VLC and VLC applies the CUBE of that
-    ; (its volume is cubic), so the radio volume is a plain linear gain v/100. The recording uses that same gain.
     If $g_iRadioRecVolume < 100 Then $sCmd &= ' -af volume=' & StringFormat("%.4f", $g_iRadioRecVolume / 100)
     $sCmd &= ' -metadata title="' & StringReplace($sTitle, '"', "'") & '" "' & $sFinal & '"'
     Local $iPid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDERR_CHILD + $STDOUT_CHILD)
@@ -6561,7 +6556,6 @@ Func _RadioRec_ConvStart($sTs, $sFinal, $sTitle)
     Return True
 EndFunc
 
-; Looks at the running conversions; each one that has finished is announced. $lblRec = label to update (or -1)
 Func _RadioRec_ConvPoll($lblRec = -1)
     Local $i = 0, $iPid, $sTs, $sFinal, $sErr, $sMsg
     While $i < $g_iRecConvN
@@ -6576,7 +6570,6 @@ Func _RadioRec_ConvPoll($lblRec = -1)
         $sTs = $g_aRecConv[$i][1]
         $sFinal = $g_aRecConv[$i][2]
         $sErr = $g_aRecConv[$i][3]
-        ; remove this entry from the list
         For $k = $i To $g_iRecConvN - 2
             For $m = 0 To 3
                 $g_aRecConv[$k][$m] = $g_aRecConv[$k + 1][$m]
@@ -6597,7 +6590,6 @@ Func _RadioRec_ConvPoll($lblRec = -1)
     WEnd
 EndFunc
 
-; Used when the app closes: give running conversions some time to finish (anything left is kept as .ts)
 Func _RadioRec_ConvWait($iMaxMs)
     Local $hWait = TimerInit()
     While $g_iRecConvN > 0 And TimerDiff($hWait) < $iMaxMs
@@ -6606,7 +6598,6 @@ Func _RadioRec_ConvWait($iMaxMs)
     WEnd
 EndFunc
 
-; A .ts left in the recording folder is only a temporary file when the finished recording exists: delete those
 Func _RadioRec_CleanupTemp()
     Local $hFind = FileFindFirstFile($g_sRadioRecPath & "\*.ts")
     If $hFind = -1 Then Return
@@ -6626,22 +6617,16 @@ Func _RadioRec_CleanupTemp()
     FileClose($hFind)
 EndFunc
 
-; ======================================================================
-;  SLEEP TIMER (shared by the Player and the Radio): closes the app, optionally fading the volume out first
-; ======================================================================
-; Volume straight to libvlc (0-100 = libvlc scale, not the UI scale)
 Func _VLC_Direct_SetVolumeRaw($iVLCVol)
     If Not $oVLC_Player Then Return
     DllCall($hVLC_Dll, "int:cdecl", "libvlc_audio_set_volume", "ptr", $oVLC_Player, "int", $iVLCVol)
 EndFunc
 
-; Put the volume back to the normal level after a fade-out was started (timer changed or cancelled)
 Func _SleepTimer_EndFade()
     $g_bSleepFading = False
     _VLC_Direct_SetVolume($g_iAppVolume)
 EndFunc
 
-; Call often from the loop of the Player and of the Radio window
 Func _SleepTimer_Tick()
     If $g_iSleepTimerDuration <= 0 Then
         If $g_bSleepFading Then _SleepTimer_EndFade()
@@ -6650,8 +6635,8 @@ Func _SleepTimer_Tick()
     Local $fElapsed = TimerDiff($g_hSleepTimerInit)
     If $fElapsed >= $g_iSleepTimerDuration Then
         _ReportStatus(_T("Sleep timer reached. Exiting application."))
-        Sleep(1500) ; give the screen reader time to read the message
-        _Quit_App() ; plays doorclose.wav, hides every window and ends the process
+        Sleep(1500)
+        _Quit_App()
         Exit
     EndIf
     If Not $g_bSleepFade Then Return
@@ -6662,7 +6647,6 @@ Func _SleepTimer_Tick()
     If TimerDiff($g_hSleepFadeTimer) < 200 Then Return
     $g_hSleepFadeTimer = TimerInit()
     $g_bSleepFading = True
-    ; fade straight down from the current libvlc volume to 0 (linear in the libvlc scale sounds even to the ear)
     _VLC_Direct_SetVolumeRaw(Round(_VolumeUIToVLC($g_iAppVolume) * $fRemain / $iFadeMs))
 EndFunc
 
@@ -6704,7 +6688,7 @@ Func _ShowSleepTimerDialog($hParent = 0)
     _AllowUIPI($inpSec)
     _AllowUIPI($inpFade)
     ControlFocus($hSleepGui, "", $inpMin)
-    GUICtrlSendMsg($inpMin, 0x00B1, 0, -1) ; select the text inside
+    GUICtrlSendMsg($inpMin, 0x00B1, 0, -1)
 
     Local $nMsg, $iMins, $iSecs, $iTotalSecs, $iFadeSecs
     While 1
@@ -6730,7 +6714,7 @@ Func _ShowSleepTimerDialog($hParent = 0)
                 $g_iSleepFadeSecs = $iFadeSecs
                 IniWrite($CONFIG_FILE, "Settings", "SleepFade", $g_bSleepFade ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "SleepFadeSecs", String($g_iSleepFadeSecs))
-                If $g_bSleepFading Then _SleepTimer_EndFade() ; a fade that was already running starts over with the new timer
+                If $g_bSleepFading Then _SleepTimer_EndFade()
                 If $iTotalSecs > 0 Then
                     $g_iSleepTimerDuration = $iTotalSecs * 1000
                     $g_hSleepTimerInit = TimerInit()
@@ -6745,10 +6729,6 @@ Func _ShowSleepTimerDialog($hParent = 0)
     WEnd
 EndFunc
 
-; ======================================================================
-;  RADIO WINDOW HELPERS
-; ======================================================================
-; Add one accelerator row (controls that do not exist in the current mode have the id -9999 and are skipped)
 Func _Radio_AccAdd(ByRef $aAcc, ByRef $n, $sKey, $id)
     If $id = -9999 Then Return
     If $n >= UBound($aAcc) Then ReDim $aAcc[$n + 8][2]
@@ -6757,8 +6737,6 @@ Func _Radio_AccAdd(ByRef $aAcc, ByRef $n, $sKey, $id)
     $n += 1
 EndFunc
 
-; Install the accelerator table. Page Up / Page Down (previous / next station) are only added while a station is
-; playing, so the list keeps its normal paging keys when nothing is playing.
 Func _Radio_ApplyAccel($hGui, ByRef $aAcc, $nAcc, $bPaging, $idPgUp, $idPgDn)
     Local $aOut[$nAcc + 2][2], $n = 0
     For $i = 0 To $nAcc - 1
@@ -6794,7 +6772,6 @@ Func _Radio_FillStations($idList, ByRef $aSt, $iCount)
     GUICtrlSetData($idList, StringTrimRight($sBatch, 1))
 EndFunc
 
-; Favorites window: read the file again into $aSt, refill the list and keep the selection near $iKeep
 Func _Radio_ReloadFav($idList, ByRef $aSt, ByRef $iCount, $iKeep)
     $aSt = _RadioFav_Load()
     $iCount = IsArray($aSt) ? UBound($aSt) : 0
@@ -6810,7 +6787,6 @@ Func _Radio_FileName($sPath)
     Return StringRegExpReplace($sPath, "^.*[\\/]", "")
 EndFunc
 
-; Record button text and the red recording line
 Func _Radio_RecUpdateUI($btnRec, $lblRec)
     If _RadioRec_Active() Then
         GUICtrlSetData($btnRec, _T("Stop recording (Ctrl+R)"))
@@ -6820,10 +6796,9 @@ Func _Radio_RecUpdateUI($btnRec, $lblRec)
     EndIf
 EndFunc
 
-; Radio Player > Favorite Stations (main menu): same window as the station list, filled with the favorites
 Func _ShowRadioFavorites()
     If Not _VLC_Direct_Init() Then
-        MsgBox(16, _T("Error"), _T("Could not initialize libvlc.dll. Please ensure VLC DLLs are present in the lib folder."))
+        _MsgLog(16, _T("Error"), _T("Could not initialize libvlc.dll. Please ensure VLC DLLs are present in the lib folder."))
         Return
     EndIf
     If Not IsArray(_RadioFav_Load()) Then
@@ -6860,7 +6835,6 @@ Func _SaveSelection($sUrl, $sTitle)
 
     Local $sSafeTitle = StringRegExpReplace($sTitle, '[\\/:*?"<>|]', '_')
 
-    ; Redesigned Save Selection: Use FileSaveDialog to let user choose name, type and path
     Local $sFilter = "Video MP4 (*.mp4)|Video WebM (*.webm)|MP3 Audio (*.mp3)|M4A Audio (*.m4a)|WAV Audio (*.wav)|FLAC Audio (*.flac)|Ogg Audio (*.ogg)|All Files (*.*)"
     Local $sInitialDir = $g_sDownloadPath
     If StringStripWS($sInitialDir, 3) = "" Or Not FileExists($sInitialDir) Then $sInitialDir = @ScriptDir & "\download"
@@ -6872,9 +6846,8 @@ Func _SaveSelection($sUrl, $sTitle)
         Return
     EndIf
 
-    ; Ensure correct extension if user didn't type it
     Local $sVideoCodec = "-vn"
-    Local $sAudioCodec = "-c:a libmp3lame -q:a 2" ; Default MP3
+    Local $sAudioCodec = "-c:a libmp3lame -q:a 2"
 
     If StringRegExp($sFilePath, "(?i)\.mp4$") Then
         $sVideoCodec = "-c:v copy"
@@ -6891,7 +6864,6 @@ Func _SaveSelection($sUrl, $sTitle)
     ElseIf StringRegExp($sFilePath, "(?i)\.ogg$") Then
         $sAudioCodec = "-c:a libvorbis -q:a 4"
     ElseIf Not StringRegExp($sFilePath, "(?i)\.mp3$") Then
-        ; If no known extension, append .mp4 as default and use mp4 codecs
         $sFilePath &= ".mp4"
         $sVideoCodec = "-c:v copy"
         $sAudioCodec = "-c:a aac"
@@ -6901,11 +6873,10 @@ Func _SaveSelection($sUrl, $sTitle)
 
     Local $sFFmpeg = @ScriptDir & "\lib\ffmpeg.exe"
     If Not FileExists($sFFmpeg) Then
-        MsgBox(16, _T("Error"), _T("ffmpeg.exe not found in lib folder!"))
+        _MsgLog(16, _T("Error"), _T("ffmpeg.exe not found in lib folder!"))
         Return
     EndIf
 
-    ; ffmpeg command with dynamic codec selection
     Local $sCmd = '"' & $sFFmpeg & '" -reconnect 1 -reconnect_at_eof 1 -reconnect_streamed 1 -reconnect_delay_max 2 -ss ' & $fStart & ' -to ' & $fEnd & ' -i "' & $sUrl & '" ' & $sVideoCodec & ' ' & $sAudioCodec & ' -y "' & $sFilePath & '"'
     Local $iPid = Run($sCmd, @ScriptDir, @SW_HIDE)
 
@@ -6913,7 +6884,6 @@ Func _SaveSelection($sUrl, $sTitle)
     While ProcessExists($iPid)
         GUIGetMsg()
         Sleep(10)
-        ; Safety timeout 10 mins
         If TimerDiff($iBeginWait) > 600000 Then
             ProcessClose($iPid)
             ExitLoop
@@ -6925,7 +6895,7 @@ Func _SaveSelection($sUrl, $sTitle)
         MsgBox(64, _T("Success"), _TF("Selection saved successfully as:\n{1}", $sFilePath), 0, $hPlayGui)
     Else
         _ReportStatus(_T("Failed to save selection."))
-        MsgBox(16, _T("Error"), _T("Failed to save selection. This can happen if the YouTube stream link expired or ffmpeg was blocked."), 0, $hPlayGui)
+        _MsgLog(16, _T("Error"), _T("Failed to save selection. This can happen if the YouTube stream link expired or ffmpeg was blocked."), 0, $hPlayGui)
     EndIf
 EndFunc
 
@@ -6942,10 +6912,6 @@ Func _FormatTime($fSeconds)
     EndIf
 EndFunc
 
-; Spoken-word duration format for screen-reader announcements, e.g.:
-; 2            -> "2 seconds"
-; 293          -> "4 minutes  53 seconds"
-; 3722         -> "1 hour  2 minutes  2 seconds"
 Func _FormatTimeSpoken($fSeconds)
     Local $iSec = Int($fSeconds)
     Local $iHour = Int($iSec / 3600)
@@ -6980,49 +6946,40 @@ EndFunc
 Func _ReportStatus($sText, $bIsVolume = False, $bIsPan = False)
     If $sText == "" Then Return
 
-    ; Classify the message by its ENGLISH text (_TR maps a translated string back to its
-    ; English key) so the checks below keep working in every language.
     Local $sLow = StringLower(_TR($sText))
     Local $isTime = StringRegExp($sText, "^\d+:\d+(:\d+)?$")
     Local $isVolume = ($bIsVolume Or StringInStr($sLow, "volume"))
-    ; Pan (vd "5%") cung co dang "so%" nen phai loai ra, neu khong se bi coi la phan tram tua nhac va bi im khi che do thong bao khong doc phan tram
     Local $isPercent = (Not $bIsPan) And StringRegExp($sText, "^\d+%$")
     Local $isHomeEnd = (StringInStr($sLow, "near end") Or StringInStr($sLow, "restart from beginning"))
 
-    ; Bug fix for Skip silence: when checked, Home/End should also be silent
     If $g_bSkipSilence Then
-        If $isVolume Or $sLow == "play" Or $sLow == "pause" Or $isTime Or $isHomeEnd Then
+        If $isVolume Or $sLow == "play" Or $sLow == "pause" Then
             Return
         EndIf
     EndIf
 
-    ; Seeking Announcement Mode
     Select
-        Case $g_iAnnouncementMode == 0 ; Silent
+        Case $g_iAnnouncementMode == 0
             If ($isTime Or $isPercent) And Not $isHomeEnd Then Return
-        Case $g_iAnnouncementMode == 1 ; Read percentage
+        Case $g_iAnnouncementMode == 1
             If $isTime And Not $isHomeEnd Then Return
-        Case $g_iAnnouncementMode == 2 ; Read time
+        Case $g_iAnnouncementMode == 2
             If $isPercent And Not $isHomeEnd Then Return
     EndSelect
 
-    ; Suppress duplicates within 1s to be safe
     If StringLower($sText) = StringLower($g_sLastReportedText) And TimerDiff($g_iLastReportedTime) < 1000 Then Return
     $g_sLastReportedText = $sText
     $g_iLastReportedTime = TimerInit()
 
-    ; Update the visual status label on the GUI
     If IsHWnd($hPlayGui) And $g_hStatusLabel <> 0 Then
         GUICtrlSetData($g_hStatusLabel, $sText)
         AdlibRegister("_ClearToolTip", 2000)
     EndIf
 
-    ; speak it explicitly
     _NVDA_Speak($sText)
 EndFunc
 
 Func _NVDA_Speak($sText)
-    ; Thử khởi tạo DLL nếu chưa có hoặc đã bị đóng
     If $g_hNVDADll = -1 Then
         Local $sDllName = @AutoItX64 ? "nvdaControllerClient64.dll" : "nvdaControllerClient32.dll"
         Local $sDllPath = @ScriptDir & "\lib\" & $sDllName
@@ -7032,31 +6989,20 @@ Func _NVDA_Speak($sText)
     Local $bNVDASuccess = False
 
     If $g_hNVDADll <> -1 Then
-        ; Gọi trực tiếp nvdaController_speakText để thông báo cho NVDA
         Local $aRet = DllCall($g_hNVDADll, "int", "nvdaController_speakText", "wstr", $sText)
         If Not @error And IsArray($aRet) And $aRet[0] = 0 Then
             $bNVDASuccess = True
         EndIf
     EndIf
 
-    ; Nếu NVDA không khả dụng hoặc lỗi, không sử dụng SAPI 5 làm phương án dự phòng (yêu cầu người dùng)
-    ; If Not $bNVDASuccess Then
-    ;    If Not IsObj($oVoice) Then $oVoice = ObjCreate("SAPI.SpVoice")
-    ;    If IsObj($oVoice) Then $oVoice.Speak($sText, 1) ; 1 = Async
-    ; EndIf
-
     Return $bNVDASuccess
 EndFunc
 
-; Phát file âm thanh của ứng dụng (thư mục sounds) - bị tắt khi bật "Turn off sound in application"
 Func _AppSoundPlay($sFile, $iWait = 0)
     If $g_bMuteAppSounds Then Return 0
     Return SoundPlay($sFile, $iWait)
 EndFunc
 
-; ---- Download sound: sounds\downloading.wav loops from the moment a download starts (after download-started.wav
-; has finished) until _DLSound_Stop is called, right before download_finish.wav plays or when the download is cancelled.
-; If the file does not exist nothing is played. _DLSound_Start is safe to call again (batches of downloads).
 Func _DLSound_Start()
     If $g_bDLSoundWanted Then Return
     $g_bDLSoundWanted = True
@@ -7068,7 +7014,6 @@ Func _DLSound_Start()
     _DLSound_Tick()
 EndFunc
 
-; Call from the loops that wait for a download (cheap): starts the loop once the start sound is over
 Func _DLSound_Tick()
     If Not $g_bDLSoundWanted Or $g_bDLSoundOn Then Return
     If TimerDiff($g_hDLSoundAt) < $g_iDLSoundDelay Then Return
@@ -7077,7 +7022,7 @@ Func _DLSound_Tick()
     Local $sFile = @ScriptDir & "\sounds\downloading.wav"
     If Not FileExists($sFile) Then Return
     $g_bDLSoundReal = True
-    DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020009) ; SND_FILENAME | SND_LOOP | SND_ASYNC
+    DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020009)
 EndFunc
 
 Func _DLSound_Stop()
@@ -7085,10 +7030,9 @@ Func _DLSound_Stop()
     $g_bDLSoundOn = False
     If Not $g_bDLSoundReal Then Return
     $g_bDLSoundReal = False
-    DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0) ; stop
+    DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
 EndFunc
 
-; Loi chao theo gio trong ngay (dung cho hop thoai chao mung luc mo cua va man hinh chinh)
 Func _GetGreeting()
     If @HOUR < 12 Then Return _T("Good morning")
     If @HOUR < 18 Then Return _T("Good afternoon")
@@ -7096,9 +7040,8 @@ Func _GetGreeting()
     Return _T("Good night")
 EndFunc
 
-; Do dai (ms) cua file WAV, doc tu header; khong doc duoc thi uoc luong tu kich thuoc file
 Func _WavDurationMs($sFile)
-    Local $iDur = Int(FileGetSize($sFile) / 176.4) ; gia dinh 44.1kHz 16-bit stereo
+    Local $iDur = Int(FileGetSize($sFile) / 176.4)
     Local $h = FileOpen($sFile, 16)
     If $h = -1 Then Return $iDur
     Local $bData = FileRead($h, 4096)
@@ -7122,7 +7065,6 @@ Func _WavDurationMs($sFile)
         $iPos += 8 + $iSize + Mod($iSize, 2)
     WEnd
     If $iByteRate > 0 And $iDataSize > 0 Then
-        ; data chunk co the khai bao qua lon (file stream) -> gioi han theo kich thuoc that cua file
         Local $iReal = FileGetSize($sFile) - $iPos - 8
         If $iDataSize > $iReal Then $iDataSize = $iReal
         Return Int($iDataSize * 1000 / $iByteRate)
@@ -7130,84 +7072,65 @@ Func _WavDurationMs($sFile)
     Return $iDur
 EndFunc
 
-; Mo cua: phat dooropen.wav va doi den khi am thanh phat xong (khong con hop thoai chao mung).
 Func _Play_DoorOpen_Welcome()
     Local $sFile = @ScriptDir & "\sounds\dooropen.wav"
     If $g_bMuteAppSounds Or Not FileExists($sFile) Then Return
     Local $iWait = _WavDurationMs($sFile) + 150
-    DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020003) ; async
+    DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020003)
     Local $hTimer = TimerInit()
     While TimerDiff($hTimer) < $iWait
         Sleep(20)
     WEnd
 EndFunc
 
-; Thoat phan mem DUT KHOAT. Ham nay KHONG tro ve.
-; Truoc day: phat doorclose.wav roi Exit -> cua so van hien, nhac van phat, AutoIt lai di qua buoc don dep
-; (huy GUI, nha DLL VLC, go hook...) va Sleep cho het am thanh nen cam giac thoat rat cham.
-; Bay gio: (1) bat dau phat doorclose.wav, (2) AN NGAY moi cua so + tat tieng nhac + dong tien trinh phu
-; -> phan mem "bien mat" ngay lap tuc, (3) cho dung do dai tieng cua dong, (4) ket thuc tien trinh ngay
-; bang ProcessClose(@AutoItPID) (TerminateProcess) - Windows tu thu hoi moi tai nguyen.
 Func _Quit_App()
     _Pan_Reset()
-    ; Khong cho tieng go phim chen len doorclose.wav (PlaySound chi co 1 kenh, am thanh sau se cat am thanh truoc)
     $g_bTypingSoundEnabled = False
 
-    ; Do dai tieng cua dong (doc truoc khi phat de khong lam tre luc bat dau phat)
     Local $sFile = @ScriptDir & "\sounds\doorclose.wav"
     Local $iDur = 0
     If Not $g_bMuteAppSounds And FileExists($sFile) Then $iDur = _WavDurationMs($sFile) + 40
 
-    ; (1) Phat doorclose.wav (async) va bat dau tinh gio
     Local $hTimer = 0
     If $iDur > 0 Then
         DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020003)
         $hTimer = TimerInit()
     EndIf
 
-    ; (2) An icon khay + an moi cua so cua phan mem ngay lap tuc
     TraySetState(2)
     Local $aWins = WinList()
     For $i = 1 To $aWins[0][0]
         If WinGetProcess($aWins[$i][1]) = @AutoItPID Then WinSetState($aWins[$i][1], "", @SW_HIDE)
     Next
 
-    ; Tat tieng nhac dang phat de khong tron lan voi tieng cua dong (KHONG goi stop/release/DllClose de tranh treo)
     If $oVLC_Player <> 0 And $hVLC_Dll <> -1 Then _
         DllCall($hVLC_Dll, "int:cdecl", "libvlc_audio_set_volume", "ptr", $oVLC_Player, "int", 0)
 
-    _RadioRec_Stop() ; let VLC finish a radio recording properly (closes the file) before the app ends
-    _RadioRec_ConvWait(30000) ; and let ffmpeg finish an MP3 that is being made
+    _RadioRec_Stop()
+    _RadioRec_ConvWait(30000)
     ProcessClose("comments.exe")
     ProcessClose("description.exe")
     ProcessClose("voice_search.exe")
     ProcessClose("youtube_transcript.exe")
 
-    ; Diet moi tien trinh con (yt-dlp, ffmpeg quet silence, deno, ...) de khong con tien trinh mo coi
-    ; nao con giu file/ban quyen sau khi nguoi dung thay app da "thoat".
     _KillChildProcesses()
 
-    ; NHA mutex "1 ban chay" NGAY: tu day ban moi (bam Enter chay lai) khong con bi chan boi ban cu
-    ; dang cho het tieng doorclose.wav.
     If $g_hSingletonMutex <> 0 Then
         DllCall("kernel32.dll", "bool", "ReleaseMutex", "handle", $g_hSingletonMutex)
         DllCall("kernel32.dll", "bool", "CloseHandle", "handle", $g_hSingletonMutex)
         $g_hSingletonMutex = 0
     EndIf
 
-    ; (3) Cho dung do dai tieng cua dong
     If $hTimer <> 0 Then
         While TimerDiff($hTimer) < $iDur
             Sleep(5)
         WEnd
     EndIf
 
-    ; (4) Ket thuc ngay, khong di qua buoc don dep cham cua AutoIt
     ProcessClose(@AutoItPID)
-    Exit ; du phong, thuong khong bao gio toi day
+    Exit
 EndFunc
 
-; Diet TOAN BO tien trinh con chau cua chinh phan mem nay (chup 1 snapshot duy nhat -> rat nhanh).
 Func _KillChildProcesses()
     Local $aSnap = DllCall("kernel32.dll", "handle", "CreateToolhelp32Snapshot", "dword", 0x2, "dword", 0)
     If @error Or Not IsArray($aSnap) Or $aSnap[0] = 0 Or $aSnap[0] = -1 Then Return
@@ -7228,7 +7151,6 @@ Func _KillChildProcesses()
     WEnd
     DllCall("kernel32.dll", "bool", "CloseHandle", "handle", $hSnap)
 
-    ; Tim moi hau due cua @AutoItPID
     Local $sSet = "|" & @AutoItPID & "|"
     Local $bChanged = True
     While $bChanged
@@ -7246,10 +7168,8 @@ Func _KillChildProcesses()
     Next
 EndFunc
 
-; Phat am thanh va CHO den khi phat xong (dung cho dooropen.wav / doorclose.wav). Bi tat khi bat "Turn off sound in application".
 Func _AppSoundPlaySync($sFile)
     If $g_bMuteAppSounds Or Not FileExists($sFile) Then Return 0
-    ; SND_SYNC (0x0) | SND_NODEFAULT (0x2) | SND_FILENAME (0x00020000)
     Return DllCall("winmm.dll", "int", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020002)
 EndFunc
 
@@ -7260,29 +7180,25 @@ EndFunc
 
 Func _GlobalSoundPlay($sFile, $sSoundSet)
     If $sFile = "" Then Return
-    ; Âm thanh hệ thống (enter.wav...) bị tắt theo tùy chọn; âm thanh bàn phím vẫn do tùy chọn riêng quản lý
     If $g_bMuteAppSounds And $sSoundSet = "system" Then Return
 
-    ; Khóa âm thanh 20ms để phản hồi nhanh hơn khi gõ nhanh
     If TimerDiff($g_iSoundLock) < 20 Then Return
     $g_iSoundLock = TimerInit()
 
-    ; SND_ASYNC (0x0001) | SND_NODEFAULT (0x0002) | SND_FILENAME (0x00020000)
     DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", $sFile, "ptr", 0, "dword", 0x00020003)
 EndFunc
 
 Func _PlayTypingSound($vkCode)
     If Not $g_bTypingSoundEnabled Then Return
 
-    ; Phân loại phím để tránh phát âm thanh cho phím chức năng không mong muốn
     Local $bAllowed = False
-    If ($vkCode >= 48 And $vkCode <= 57) Or _ ; Digits 0-9
-       ($vkCode >= 65 And $vkCode <= 90) Or _ ; Letters A-Z
-       ($vkCode >= 96 And $vkCode <= 105) Or _ ; Numpad digits 0-9
-       ($vkCode >= 0xBA And $vkCode <= 0xC0) Or _ ; Punctuation: ;=,-./`
-       ($vkCode >= 0xDB And $vkCode <= 0xDE) Or _ ; Punctuation: [\]'
-       ($vkCode >= 106 And $vkCode <= 111) Or _ ; Numpad operators: *+,-./ (0x6A-0x6F)
-       ($vkCode = 0x08) Or ($vkCode = 0x20) Or ($vkCode = 0x2E) Then ; Backspace, Space, Delete
+    If ($vkCode >= 48 And $vkCode <= 57) Or _
+       ($vkCode >= 65 And $vkCode <= 90) Or _
+       ($vkCode >= 96 And $vkCode <= 105) Or _
+       ($vkCode >= 0xBA And $vkCode <= 0xC0) Or _
+       ($vkCode >= 0xDB And $vkCode <= 0xDE) Or _
+       ($vkCode >= 106 And $vkCode <= 111) Or _
+       ($vkCode = 0x08) Or ($vkCode = 0x20) Or ($vkCode = 0x2E) Then
         $bAllowed = True
     EndIf
 
@@ -7290,9 +7206,9 @@ Func _PlayTypingSound($vkCode)
 
     Local $sFile = ""
     Switch $vkCode
-        Case 0x08, 0x2E ; Backspace, Delete
+        Case 0x08, 0x2E
             $sFile = $g_sSoundFile_Delete
-        Case 0x20 ; Space
+        Case 0x20
             $sFile = $g_sSoundFile_Space
         Case Else
             If $g_sTypingSoundSet = "VDH_keyboard1" Or $g_sTypingSoundSet = "VDH_keyboard2" Then
@@ -7322,7 +7238,6 @@ Func _Show_About_Window()
     Local $btn_Close = GUICtrlCreateButton(_T("Close"), 420, 10, 80, 35)
     GUICtrlSetState(-1, $GUI_DEFBUTTON)
 
-    ; Thiết lập phím tắt để điều hướng giữa các thành phần
     Local $dummy_tab = GUICtrlCreateDummy()
     Local $aAccel[2][2] = [["{TAB}", $dummy_tab], ["+{TAB}", $dummy_tab]]
     GUISetAccelerators($aAccel, $gui)
@@ -7336,7 +7251,6 @@ Func _Show_About_Window()
                 GUIDelete($gui)
                 ExitLoop
             Case $dummy_tab
-                ; Chuyển đổi tiêu điểm giữa nút Close và ô nhập liệu
                 If ControlGetHandle($gui, "", ControlGetFocus($gui)) = GUICtrlGetHandle($idEdit) Then
                     ControlFocus($gui, "", $btn_Close)
                 Else
@@ -7354,7 +7268,6 @@ Func _Show_Readme_Window()
     Local $btn_Close = GUICtrlCreateButton(_T("Close"), 420, 10, 80, 35)
     GUICtrlSetState(-1, $GUI_DEFBUTTON)
 
-    ; Thiết lập phím tắt để điều hướng giữa các thành phần
     Local $dummy_tab = GUICtrlCreateDummy()
     Local $aAccel[2][2] = [["{TAB}", $dummy_tab], ["+{TAB}", $dummy_tab]]
     GUISetAccelerators($aAccel, $gui)
@@ -7368,7 +7281,6 @@ Func _Show_Readme_Window()
                 GUIDelete($gui)
                 ExitLoop
             Case $dummy_tab
-                ; Chuyển đổi tiêu điểm giữa nút Close và ô nhập liệu
                 If ControlGetHandle($gui, "", ControlGetFocus($gui)) = GUICtrlGetHandle($idEdit) Then
                     ControlFocus($gui, "", $btn_Close)
                 Else
@@ -7379,7 +7291,6 @@ Func _Show_Readme_Window()
 EndFunc
 
 Func _Show_License_Window()
-    ; Tra ve True neu nguoi dung chap nhan, False neu tu choi / dong cua so
     Local $gui = GUICreate(_T("License Agreement"), 520, 300)
     GUISetBkColor($COLOR_BLUE)
     Local $txtLicense = FileExists(@ScriptDir & "\docs\license.txt") ? FileRead(@ScriptDir & "\docs\license.txt") : "License file not found (docs\license.txt)."
@@ -7387,7 +7298,6 @@ Func _Show_License_Window()
     Local $btn_Accept = GUICtrlCreateButton(_T("&Accept"), 420, 10, 80, 35)
     Local $btn_Decline = GUICtrlCreateButton(_T("&Decline"), 420, 55, 80, 35)
 
-    ; Enter: kich hoat nut dang duoc focus (Decline -> tu choi, con lai -> chap nhan). Tab / Shift+Tab xoay vong: O van ban -> Accept -> Decline
     Local $dummy_enter = GUICtrlCreateDummy()
     Local $dummy_tab = GUICtrlCreateDummy()
     Local $dummy_shifttab = GUICtrlCreateDummy()
@@ -7398,11 +7308,10 @@ Func _Show_License_Window()
     WinActivate($gui)
     ControlFocus($gui, "", $idEdit)
 
-    ; Am thanh cua hop thoai License Agreement (phat nen, khong chan giao dien)
     If Not $g_bMuteAppSounds And FileExists(@ScriptDir & "\sounds\license_agreement.wav") Then _
         DllCall("winmm.dll", "bool", "PlaySoundW", "wstr", @ScriptDir & "\sounds\license_agreement.wav", "ptr", 0, "dword", 0x00020003)
 
-    Local $aOrder[3] = [$idEdit, $btn_Accept, $btn_Decline] ; thu tu Tab
+    Local $aOrder[3] = [$idEdit, $btn_Accept, $btn_Decline]
     Local $bAccepted = False
     While 1
         Local $msg = _GuiMsg($gui)
@@ -7413,7 +7322,6 @@ Func _Show_License_Window()
                 $bAccepted = True
                 ExitLoop
             Case $dummy_enter
-                ; Neu dang focus o nut Decline thi Enter = tu choi, khong duoc coi la chap nhan
                 If ControlGetHandle($gui, "", ControlGetFocus($gui)) = GUICtrlGetHandle($btn_Decline) Then ExitLoop
                 $bAccepted = True
                 ExitLoop
@@ -7432,7 +7340,6 @@ Func _Show_License_Window()
         EndSwitch
     WEnd
 
-    ; Dung am thanh license_agreement.wav neu con dang phat roi dong hop thoai
     DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
     GUIDelete($gui)
     Return $bAccepted
@@ -7491,7 +7398,7 @@ Func _Show_Send_Feedback_Window()
                 Local $sTitle = GUICtrlRead($idTitle)
                 Local $sDesc = GUICtrlRead($idDesc)
                 If StringStripWS($sDesc, 3) = "" Then
-                    MsgBox(48, _T("Send Feedback"), _T("Please describe your idea before sending."))
+                    _MsgLog(48, _T("Send Feedback"), _T("Please describe your idea before sending."))
                     ContinueLoop
                 EndIf
                 Local $sUrl = "https://github.com/vo-dinh-hung/vdh_media_center/issues/new?template=feature_request.yml" & _
@@ -7527,11 +7434,10 @@ Func _GetYoutubeTitle($url)
 EndFunc
 
 Func _AddHistory($sID, $sTitle, $sType = "video")
-    If Not $g_bSaveHistory Then Return ; Người dùng đã tắt lưu lịch sử
+    If Not $g_bSaveHistory Then Return
     If $sID = "" Or $sTitle = "" Then Return
 	If $sType = "" Then $sType = "video"
 
-    ; Prevent duplicates (optional but good for history)
     Local $sContent = ""
 	If FileExists($HISTORY_FILE) Then
 		Local $hFileRead = FileOpen($HISTORY_FILE, 0 + 256)
@@ -7539,17 +7445,17 @@ Func _AddHistory($sID, $sTitle, $sType = "video")
 		FileClose($hFileRead)
 	EndIf
     If StringInStr($sContent, $sID & "|") Then
-        _RemoveHistory($sID) ; Remove old entry to move it to the top
+        _RemoveHistory($sID)
     EndIf
 
-    Local $hFile = FileOpen($HISTORY_FILE, 1 + 8 + 256) ; 1=Append, 8=DirCreate, 256=UTF8
+    Local $hFile = FileOpen($HISTORY_FILE, 1 + 8 + 256)
     If $hFile = -1 Then Return
     FileWriteLine($hFile, $sID & "|" & $sTitle & "|" & $sType)
     FileClose($hFile)
 EndFunc
 
 Func _RemoveHistory($sID)
-    Local $sContent = FileRead(FileOpen($HISTORY_FILE, 0 + 256)) ; Read as UTF-8
+    Local $sContent = FileRead(FileOpen($HISTORY_FILE, 0 + 256))
     Local $aLines = StringSplit(StringStripCR($sContent), @LF)
     Local $sNewContent = ""
     Local $bRemoved = False
@@ -7565,7 +7471,7 @@ Func _RemoveHistory($sID)
     Next
 
     If $bRemoved Then
-        Local $hFile = FileOpen($HISTORY_FILE, 2 + 256) ; 2=Write, 256=UTF8
+        Local $hFile = FileOpen($HISTORY_FILE, 2 + 256)
         FileWrite($hFile, $sNewContent)
         FileClose($hFile)
         Return True
@@ -7574,7 +7480,7 @@ Func _RemoveHistory($sID)
 EndFunc
 
 Func _ClearHistory()
-    Local $hFile = FileOpen($HISTORY_FILE, 2 + 256) ; 2=Write, 256=UTF8
+    Local $hFile = FileOpen($HISTORY_FILE, 2 + 256)
     If $hFile <> -1 Then
         FileWrite($hFile, "")
         FileClose($hFile)
@@ -7584,9 +7490,9 @@ Func _ClearHistory()
 EndFunc
 
 Func _AddFavorite($sID, $sTitle)
-    Local $hFile = FileOpen($FAVORITES_FILE, 1 + 8 + 256) ; 1=Append, 8=DirCreate, 256=UTF8
+    Local $hFile = FileOpen($FAVORITES_FILE, 1 + 8 + 256)
     If $hFile = -1 Then
-        MsgBox(16, _T("Error"), _T("Cannot open favorites file."))
+        _MsgLog(16, _T("Error"), _T("Cannot open favorites file."))
         Return
     EndIf
     FileWriteLine($hFile, $sID & "|" & $sTitle)
@@ -7595,7 +7501,7 @@ Func _AddFavorite($sID, $sTitle)
 EndFunc
 
 Func _RemoveFavorite($sID)
-    Local $sContent = FileRead(FileOpen($FAVORITES_FILE, 0 + 256)) ; Read as UTF-8
+    Local $sContent = FileRead(FileOpen($FAVORITES_FILE, 0 + 256))
     Local $aLines = StringSplit(StringStripCR($sContent), @LF)
     Local $sNewContent = ""
     Local $bRemoved = False
@@ -7611,7 +7517,7 @@ Func _RemoveFavorite($sID)
     Next
 
     If $bRemoved Then
-        Local $hFile = FileOpen($FAVORITES_FILE, 2 + 256) ; 2=Write, 256=UTF8
+        Local $hFile = FileOpen($FAVORITES_FILE, 2 + 256)
         FileWrite($hFile, $sNewContent)
         FileClose($hFile)
         Return True
@@ -7620,7 +7526,7 @@ Func _RemoveFavorite($sID)
 EndFunc
 
 Func _ClearFavorites()
-    Local $hFile = FileOpen($FAVORITES_FILE, 2 + 256) ; 2=Write, 256=UTF8
+    Local $hFile = FileOpen($FAVORITES_FILE, 2 + 256)
     If $hFile <> -1 Then
         FileWrite($hFile, "")
         FileClose($hFile)
@@ -7635,10 +7541,8 @@ Func _IsFavorite($sID)
     Return StringInStr($sContent, $sID & "|") > 0
 EndFunc
 
-
 Func _ShowFavorites()
 
-    ; Increased height to 480 to match History window and fit the extra button comfortably
     $hFavoritesGui = GUICreate(_T("Favorite Videos"), 400, 526)
     GUISetBkColor($COLOR_BLUE)
     GUICtrlCreateLabel(_T("Your favorite videos:"), 10, 10, 380, 20)
@@ -7646,8 +7550,9 @@ Func _ShowFavorites()
     GUICtrlSetFont(-1, 10, 800)
     $lst_results = GUICtrlCreateList("", 10, 35, 380, 355, BitOR($LBS_NOTIFY, $WS_VSCROLL, $WS_BORDER))
 
-    Local $btn_clear_fav = GUICtrlCreateButton(_T("Clear all favorites"), 10, 400, 380, 30)
-    Local $btn_go_back = GUICtrlCreateButton(_T("go back"), 10, 440, 380, 30)
+    Local $btn_dl_fav = GUICtrlCreateButton(_T("Download all favorites (Alt+D)"), 10, 400, 380, 30)
+    Local $btn_clear_fav = GUICtrlCreateButton(_T("Clear all favorites"), 10, 440, 380, 30)
+    Local $btn_go_back = GUICtrlCreateButton(_T("go back"), 10, 480, 380, 30)
 
     Local $dummy_copy = GUICtrlCreateDummy()
     Local $dummy_browser = GUICtrlCreateDummy()
@@ -7658,8 +7563,9 @@ Func _ShowFavorites()
     Local $hDummyHomeFav = GUICtrlCreateDummy()
     Local $hDummyEndFav = GUICtrlCreateDummy()
     Local $hDummyEscFav = GUICtrlCreateDummy()
-    Local $hDummyAppsFav = GUICtrlCreateDummy() ; DUMMY MỚI CHO MENU CHUỘT PHẢI
-    Local $aAccel[11][2] = [ _
+    Local $hDummyAppsFav = GUICtrlCreateDummy()
+    Local $aAccel[12][2] = [ _
+        ["!d", $btn_dl_fav], _
         ["^k", $dummy_copy], _
         ["!b", $dummy_browser], _
         ["!g", $dummy_channel], _
@@ -7669,8 +7575,8 @@ Func _ShowFavorites()
         ["{HOME}", $hDummyHomeFav], _
         ["{END}", $hDummyEndFav], _
         ["{ESC}", $hDummyEscFav], _
-        ["{APPSKEY}", $hDummyAppsFav], _ ; Phím Applications/Context Menu ĐÃ FIX LỖI TÊN PHÍM
-        ["+{F10}", $hDummyAppsFav] _  ; Phím Shift+F10
+        ["{APPSKEY}", $hDummyAppsFav], _
+        ["+{F10}", $hDummyAppsFav] _
     ]
     GUISetAccelerators($aAccel, $hFavoritesGui)
 
@@ -7699,7 +7605,9 @@ Func _ShowFavorites()
             Case $hDummyEnterFav
                 Local $hFocus = ControlGetHandle($hFavoritesGui, "", ControlGetFocus($hFavoritesGui))
                 If $hFocus = GUICtrlGetHandle($lst_results) Then
-                    _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), False) ; Enter = Play Video
+                    _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), False)
+                ElseIf $hFocus = GUICtrlGetHandle($btn_dl_fav) Then
+                    _DownloadFavorites($hFavoritesGui)
                 ElseIf $hFocus = GUICtrlGetHandle($btn_clear_fav) Then
                     If MsgBox(36, _T("Confirm"), _T("Are you sure you want to clear all favorites?")) = 6 Then
                         _ClearFavorites()
@@ -7713,7 +7621,7 @@ Func _ShowFavorites()
                 EndIf
             Case $hDummyAudioFav
                 If ControlGetHandle($hFavoritesGui, "", ControlGetFocus($hFavoritesGui)) = GUICtrlGetHandle($lst_results) Then
-                    _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), True) ; Ctrl+Enter = Play Audio
+                    _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), True)
                 EndIf
             Case $hDummyHomeFav
                 _GUICtrlListBox_SetCurSel($lst_results, 0)
@@ -7724,6 +7632,8 @@ Func _ShowFavorites()
                 $hFavoritesGui = 0
                 GUISetState(@SW_SHOW, $mainform)
                 Return
+            Case $btn_dl_fav
+                _DownloadFavorites($hFavoritesGui)
             Case $btn_clear_fav
                 If MsgBox(36, _T("Confirm"), _T("Are you sure you want to clear all favorites?")) = 6 Then
                     _ClearFavorites()
@@ -7739,18 +7649,135 @@ Func _ShowFavorites()
     WEnd
 EndFunc
 
+Func _DownloadFavorites($hFavGui = 0)
+    Local $aLinks = [0]
+    Local $hFile = FileOpen($FAVORITES_FILE, 0 + 256)
+    If $hFile <> -1 Then
+        While 1
+            Local $sLine = FileReadLine($hFile)
+            If @error = -1 Then ExitLoop
+            If StringStripWS($sLine, 3) = "" Then ContinueLoop
+            Local $aParts = StringSplit($sLine, "|")
+            If $aParts[0] >= 1 And $aParts[1] <> "" Then _ArrayAdd($aLinks, _VideoLink($aParts[1]))
+        WEnd
+        FileClose($hFile)
+    EndIf
+
+    If UBound($aLinks) <= 1 Then
+        _MsgLog(48, _T("Info"), _T("You have no favorite videos to download."))
+        Return
+    EndIf
+
+    Local $hDLGui = GUICreate(_T("Download Favorites"), 400, 185, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU), $WS_EX_TOPMOST)
+    GUISetBkColor($COLOR_BLUE)
+
+    GUICtrlCreateLabel(_T("Select Format for all favorite videos:"), 10, 20, 380, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $cboFormat = GUICtrlCreateCombo("", 10, 45, 180, 20, $CBS_DROPDOWNLIST)
+    GUICtrlSetTip(-1, _T("Select the download format. Use the arrow keys to browse the list in alphabetical order"))
+    GUICtrlSetData(-1, _TL("M4A (Audio)|MP3 (Audio)|MP4 (Video, Best)|OGG (Audio)|WAV (Audio)|WebM (Video)"), _T("MP4 (Video, Best)"))
+
+    GUICtrlCreateLabel(_T("Select Bitrate:"), 210, 20, 180, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $cboBitrate = GUICtrlCreateCombo("", 210, 45, 180, 20, $CBS_DROPDOWNLIST)
+    GUICtrlSetTip(-1, _T("Select the bitrate (kbps). Use the arrow keys to browse from low to high"))
+    GUICtrlSetData(-1, _TL("128 kbps|192 kbps|256 kbps|320 kbps"), _T("320 kbps"))
+
+    Local $chk_split = GUICtrlCreateCheckbox(_T("Split into chapters (one file per chapter)"), 10, 80, 380, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+
+    Local $btn_Start = GUICtrlCreateButton(_T("Start Download"), 10, 120, 255, 40)
+    GUICtrlSetState(-1, $GUI_DEFBUTTON)
+    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 275, 120, 115, 40)
+
+    GUISetState(@SW_SHOW, $hDLGui)
+
+    Local $sSelectedFmt = "", $sSelectedBitrate = "", $bSplit = False, $bProceed = False
+    While 1
+        Local $nMsg = GUIGetMsg()
+        If $nMsg = $GUI_EVENT_CLOSE Or $nMsg = $btn_Cancel Then
+            GUIDelete($hDLGui)
+            If IsHWnd($hFavGui) Then GUISwitch($hFavGui)
+            Return
+        ElseIf $nMsg = $btn_Start Then
+            $sSelectedFmt = _TR(GUICtrlRead($cboFormat))
+            $sSelectedBitrate = GUICtrlRead($cboBitrate)
+            $bSplit = (GUICtrlRead($chk_split) = $GUI_CHECKED)
+            $bProceed = True
+            GUIDelete($hDLGui)
+            ExitLoop
+        EndIf
+    WEnd
+    If IsHWnd($hFavGui) Then GUISwitch($hFavGui)
+    If Not $bProceed Then Return
+
+    Local $sFmt = ""
+    If StringInStr($sSelectedFmt, "MP3") Then
+        $sFmt = "-x --audio-format mp3"
+    ElseIf StringInStr($sSelectedFmt, "WAV") Then
+        $sFmt = "-x --audio-format wav"
+    ElseIf StringInStr($sSelectedFmt, "M4A") Then
+        $sFmt = "-x --audio-format m4a"
+    ElseIf StringInStr($sSelectedFmt, "OGG") Then
+        $sFmt = "-x --audio-format vorbis"
+    ElseIf StringInStr($sSelectedFmt, "WebM") Then
+        $sFmt = "bestvideo+bestaudio --merge-output-format webm"
+    Else
+        $sFmt = "-f bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+    EndIf
+
+    Local $iKbps = StringRegExpReplace($sSelectedBitrate, "[^0-9]", "")
+    If $iKbps <> "" And (StringInStr($sSelectedFmt, "Audio") Or StringInStr($sSelectedFmt, "MP3") Or StringInStr($sSelectedFmt, "WAV") Or StringInStr($sSelectedFmt, "M4A") Or StringInStr($sSelectedFmt, "OGG")) Then
+        $sFmt &= " --audio-quality " & $iKbps & "k"
+    EndIf
+    If $bSplit Then $sFmt &= " --split-chapters -o ""chapter:%(section_number)02d - %(section_title)s.%(ext)s"""
+
+    Local $sFinalDownloadPath = $g_sDownloadPath
+    If StringStripWS($sFinalDownloadPath, 3) = "" Then $sFinalDownloadPath = @ScriptDir & "\download"
+    If Not FileExists($sFinalDownloadPath) Then DirCreate($sFinalDownloadPath)
+    While StringRight($sFinalDownloadPath, 1) = "\" Or StringRight($sFinalDownloadPath, 1) = "/"
+        $sFinalDownloadPath = StringTrimRight($sFinalDownloadPath, 1)
+    WEnd
+
+    Local $iTotalItems = UBound($aLinks) - 1
+    Local $hProgGui = GUICreate(_T("Downloading Favorites"), 400, 140, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU), $WS_EX_TOPMOST)
+    GUISetBkColor($COLOR_BLUE)
+    Local $lbl_fav_item = GUICtrlCreateLabel("", 10, 15, 380, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $lbl_fav_status = GUICtrlCreateLabel("", 10, 45, 380, 16)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $prog_fav = GUICtrlCreateProgress(10, 65, 380, 20)
+    GUISetState(@SW_SHOW, $hProgGui)
+
+    Local $sFavSnapshot = _ListFilesRecursive($sFinalDownloadPath)
+    For $i = 1 To $iTotalItems
+        _NVDA_Speak(_TF("Downloading item {1} of {2}", $i, $iTotalItems))
+        GUICtrlSetData($lbl_fav_item, _TF("Downloading item {1} / {2}", $i, $iTotalItems))
+        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "%(title)s.%(ext)s" -- "' & $aLinks[$i] & '"'
+        Local $bFavDone = _RunDownloadWithProgress($sCmd, $prog_fav, $lbl_fav_status, $sFinalDownloadPath)
+        If Not $bFavDone Then
+            GUIDelete($hProgGui)
+            If IsHWnd($hFavGui) Then GUISwitch($hFavGui)
+            Return
+        EndIf
+    Next
+    GUIDelete($hProgGui)
+    If IsHWnd($hFavGui) Then GUISwitch($hFavGui)
+    _DLSound_Stop()
+    _AppSoundPlay(@ScriptDir & "\sounds\download_finish.wav")
+    _ShowDownloadCompleteDialog($sFinalDownloadPath, _GetNewDownloadedFiles($sFinalDownloadPath, $sFavSnapshot), _T("Success"), _T("Favorite videos download complete!"))
+EndFunc
+
 Func _LoadFavorites()
     _GUICtrlListBox_BeginUpdate($lst_results)
     _GUICtrlListBox_ResetContent($lst_results)
     Global $aSearchIds[1]
     Global $aSearchTitles[1]
     $iTotalLoaded = 0
-    $bEndReached = True ; No pagination for favorites yet
+    $bEndReached = True
 
-    ; Doc ca file 1 lan (nhanh hon FileReadLine tung dong) va dat kich thuoc mang 1 lan
-    ; thay vi ReDim sau moi dong (ReDim lap lai lam chay cham khi danh sach dai).
     Local $sContent = ""
-    Local $hFile = FileOpen($FAVORITES_FILE, 0 + 256) ; Read as UTF-8
+    Local $hFile = FileOpen($FAVORITES_FILE, 0 + 256)
     If $hFile <> -1 Then
         $sContent = FileRead($hFile)
         FileClose($hFile)
@@ -7774,7 +7801,6 @@ Func _LoadFavorites()
         Next
         ReDim $aSearchIds[$iTotalLoaded + 1]
         ReDim $aSearchTitles[$iTotalLoaded + 1]
-        ; Them ca danh sach vao listbox trong 1 lan
         If $sBatch <> "" Then GUICtrlSetData($lst_results, StringTrimRight($sBatch, 1))
     EndIf
     _GUICtrlListBox_EndUpdate($lst_results)
@@ -7801,10 +7827,10 @@ Func _ShowHistory()
     Local $hDummyHomeHist = GUICtrlCreateDummy()
     Local $hDummyEndHist = GUICtrlCreateDummy()
     Local $hDummyEscHist = GUICtrlCreateDummy()
-    Local $hDummyAppsHist = GUICtrlCreateDummy() ; DUMMY MỚI CHO MENU CHUỘT PHẢI
+    Local $hDummyAppsHist = GUICtrlCreateDummy()
     Local $aAccel[12][2] = [ _
         ["^k", $dummy_copy], _
-        ["!b", $btn_go_back], _ ; Alt+B linked directly to button
+        ["!b", $btn_go_back], _
         ["!g", $dummy_channel], _
         ["^{ENTER}", $hDummyAudioHist], _
         ["^+c", $hDummyCommentsFav], _
@@ -7813,8 +7839,8 @@ Func _ShowHistory()
         ["{END}", $hDummyEndHist], _
         ["{ESC}", $hDummyEscHist], _
         ["!b", $btn_go_back], _
-        ["{APPSKEY}", $hDummyAppsHist], _ ; Phím Applications/Context Menu ĐÃ FIX LỖI TÊN PHÍM
-        ["+{F10}", $hDummyAppsHist] _  ; Phím Shift+F10
+        ["{APPSKEY}", $hDummyAppsHist], _
+        ["+{F10}", $hDummyAppsHist] _
     ]
     GUISetAccelerators($aAccel, $hHistoryGui)
 
@@ -7827,7 +7853,6 @@ Func _ShowHistory()
     While 1
         Local $nMsg = _GuiMsg($hHistoryGui)
 
-        ; Handle Enter key for buttons
         If $nMsg = $hDummyEnterHist Then
             Local $hFocus = ControlGetHandle($hHistoryGui, "", ControlGetFocus($hHistoryGui))
             If $hFocus = GUICtrlGetHandle($btn_clear_all) Then
@@ -7858,7 +7883,7 @@ Func _ShowHistory()
                         If $sItemType = "playlist" Then
                             _ShowPlaylistVideos($aSearchIds[$iSel + 1], $aSearchTitles[$iSel + 1])
                         Else
-                            _PlayLoop($iSel, False) ; Video
+                            _PlayLoop($iSel, False)
                         EndIf
                     EndIf
                 EndIf
@@ -7868,7 +7893,7 @@ Func _ShowHistory()
                     If $iSel <> -1 Then
                         Local $sItemType = $aSearchTypes[$iSel + 1]
                         If $sItemType = "video" Then
-                            _PlayLoop($iSel, True) ; Ctrl+Enter = Play Audio
+                            _PlayLoop($iSel, True)
                         Else
                             _ReportStatus(_T("Cannot play a playlist in audio-only mode directly. Please open the playlist first."))
                         EndIf
@@ -7907,7 +7932,7 @@ Func _LoadHistory()
         Return
     EndIf
 
-    Local $hFile = FileOpen($HISTORY_FILE, 0 + 256) ; Read as UTF-8
+    Local $hFile = FileOpen($HISTORY_FILE, 0 + 256)
     Local $sContent = FileRead($hFile)
     FileClose($hFile)
 
@@ -7919,18 +7944,15 @@ Func _LoadHistory()
     Local $aHistoryLines = StringSplit(StringStripCR($sContent), @LF)
     Global $aSearchIds[1]
     Global $aSearchTitles[1]
-    Global $aSearchTypes[1] ; <-- IMPORTANT
+    Global $aSearchTypes[1]
     $iTotalLoaded = 0
     $bEndReached = True
 
-    ; Dat kich thuoc mang 1 lan (thay vi ReDim sau moi dong) va them danh sach vao
-    ; listbox trong 1 lan de mo Watch History nhanh, ke ca khi lich su rat dai.
     ReDim $aSearchIds[$aHistoryLines[0] + 1]
     ReDim $aSearchTitles[$aHistoryLines[0] + 1]
     ReDim $aSearchTypes[$aHistoryLines[0] + 1]
     Local $sBatch = ""
 
-    ; Show from newest to oldest
     For $i = $aHistoryLines[0] To 1 Step -1
         Local $sLine = $aHistoryLines[$i]
         If $sLine = "" Then ContinueLoop
@@ -7939,19 +7961,19 @@ Func _LoadHistory()
         If $aParts[0] >= 2 Then
             Local $sID = $aParts[1]
             Local $sTitle = $aParts[2]
-            Local $sType = ($aParts[0] >= 3) ? $aParts[3] : "video" ; Read type, default to video
-            If $sType = "local_audio" Then ContinueLoop ; nhac nghe tu may nam trong Recent Files/Folders, khong con trong Watch History
+            Local $sType = ($aParts[0] >= 3) ? $aParts[3] : "video"
+            If $sType = "local_audio" Then ContinueLoop
 
             $iTotalLoaded += 1
             Local $sDisplayTitle = $iTotalLoaded & ". " & $sTitle
             If $sType = "playlist" Then
-                $sDisplayTitle &= " [Playlist]" ; Add a visual indicator
+                $sDisplayTitle &= " [Playlist]"
             EndIf
             $sBatch &= $sDisplayTitle & "|"
 
             $aSearchIds[$iTotalLoaded] = $sID
             $aSearchTitles[$iTotalLoaded] = $sTitle
-            $aSearchTypes[$iTotalLoaded] = $sType ; <-- IMPORTANT
+            $aSearchTypes[$iTotalLoaded] = $sType
         EndIf
     Next
 
@@ -7976,7 +7998,6 @@ Func _AutoDetectClipboardLink()
     EndIf
     If Not $bYT And $sSC = "" Then Return
 
-    ; Check if focus is in an edit box (per requirement)
     Local $focus = ControlGetFocus($mainform)
     If StringInStr($focus, "Edit") Then Return
 
@@ -8002,7 +8023,7 @@ Func _AutoDetectClipboardLink()
                 If $bYT Then
                     playmedia($clip)
                 Else
-                    playaudio($sSC) ; SoundCloud has no video: play it as audio
+                    playaudio($sSC)
                 EndIf
                 ExitLoop
             Case $nMsg = $btn_DL
@@ -8013,10 +8034,9 @@ Func _AutoDetectClipboardLink()
                         Local $sTitle = _GetYoutubeTitle($clip)
                         _ShowDownloadDialog($id, $sTitle)
                     Else
-                        MsgBox(16, _T("Error"), _T("Could not extract video ID from link."))
+                        _MsgLog(16, _T("Error"), _T("Could not extract video ID from link."))
                     EndIf
                 Else
-                    ; links of other sites are their own id
                     _ShowDownloadDialog($sSC, _GetYoutubeTitle($sSC))
                 EndIf
                 ExitLoop
@@ -8028,7 +8048,7 @@ Func _Check_YTDLP_Update($bSilent = False)
 
     Local $hCheckGUI = 0
     If Not $bSilent Then
-        Local $sCheckingText = _T("Checking for updates yt-dlp...")
+        Local $sCheckingText = _T("Checking for YouTube components updates...")
         $hCheckGUI = GuiCreate("", 300, 80, -1, -1, BitOR($WS_CAPTION, $WS_POPUP), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW))
         GuiSetBkColor(0xFFFFFF, $hCheckGUI)
         Local $lblCheck = GuiCtrlCreateLabel($sCheckingText, 10, 25, 280, 30, $ES_CENTER)
@@ -8039,7 +8059,7 @@ Func _Check_YTDLP_Update($bSilent = False)
     If Ping("github.com", 2000) = 0 And Ping("google.com", 2000) = 0 Then
          If Not $bSilent Then
              GuiDelete($hCheckGUI)
-             MsgBox(48, _T("Check Update"), _T("No internet connection."))
+             _MsgLog(48, _T("Check Update"), _T("No internet connection."))
          EndIf
          Return
     EndIf
@@ -8052,7 +8072,7 @@ Func _Check_YTDLP_Update($bSilent = False)
     If Not IsObj($oHTTP) Then
         If Not $bSilent Then
             GuiDelete($hCheckGUI)
-            MsgBox(16, _T("Error"), _T("Cannot create HTTP Object."))
+            _MsgLog(16, _T("Error"), _T("Cannot create HTTP Object."))
         EndIf
         Return
     EndIf
@@ -8064,7 +8084,7 @@ Func _Check_YTDLP_Update($bSilent = False)
     If @error Then
         If Not $bSilent Then
             GuiDelete($hCheckGUI)
-            MsgBox(48, _T("Check Update"), _T("Connection failed. Please check your internet."))
+            _MsgLog(48, _T("Check Update"), _T("Connection failed. Please check your internet."))
         EndIf
         Return
     EndIf
@@ -8072,7 +8092,7 @@ Func _Check_YTDLP_Update($bSilent = False)
     If $oHTTP.Status <> 200 Then
         If Not $bSilent Then
             GuiDelete($hCheckGUI)
-            MsgBox(48, _T("Check Update"), _TF("Cannot connect to update server or no release found.\nStatus Code: {1}", $oHTTP.Status))
+            _MsgLog(48, _T("Check Update"), _TF("Cannot connect to update server or no release found.\nStatus Code: {1}", $oHTTP.Status))
         EndIf
         Return
     EndIf
@@ -8086,6 +8106,7 @@ Func _Check_YTDLP_Update($bSilent = False)
         Local $sLatestVersion = $aMatch[0]
         $sLatestVersion = StringRegExpReplace($sLatestVersion, "[^0-9.]", "")
         Local $sLocalVersion = _Get_YTDLP_LocalVersion()
+        _AppLog("UPDATE", "yt-dlp local=" & $sLocalVersion & " latest=" & $sLatestVersion)
 
         If $sLatestVersion <> $sLocalVersion Then
             _AppSoundPlay("sounds/update_yt-dlp.wav")
@@ -8160,8 +8181,7 @@ Func _Check_YTDLP_Update($bSilent = False)
                     EndSelect
 
                     Sleep(10)
-                    ; Tự động phát lại nhạc nếu kết thúc (Lặp lại)
-                    If _VLC_Direct_GetState() = 6 Then ; 6 = Ended
+                    If _VLC_Direct_GetState() = 6 Then
                         If Not $g_bMuteAppSounds Then _VLC_Direct_Play("file:///" & StringReplace(@ScriptDir & "\sounds\updating_yt-dlp.wav", "\", "/"))
                         _VLC_Direct_SetVolume($g_iAppVolume)
                     EndIf
@@ -8187,24 +8207,21 @@ Func _Check_YTDLP_Update($bSilent = False)
                 GuiDelete($downloadGui)
 
                 If Not $bSuccess Then
-                    MsgBox(16, _T("Error"), _TF("Download failed. Error code: {1}", $iError))
+                    _MsgLog(16, _T("Error"), _TF("Download failed. Error code: {1}", $iError))
                     FileDelete($sSavePathTemp)
                     Return
                 EndIf
 
                 If FileExists($sSavePathTemp) And FileGetSize($sSavePathTemp) > 0 Then
-                    ; Close any running yt-dlp.exe processes
                     While ProcessExists("yt-dlp.exe")
                         ProcessClose("yt-dlp.exe")
                         Sleep(50)
                     WEnd
 
-                    ; Wait a bit to ensure file is not locked
                     Sleep(100)
 
                     FileDelete($sSavePathFinal)
                     If FileMove($sSavePathTemp, $sSavePathFinal, 1) Then
-                        ; Bước bổ sung: tải/cập nhật Deno (JS runtime cho yt-dlp)
                         Local $bDenoOk = _Update_Deno()
                         _AppSoundPlay("sounds/updated_yt-dlp.wav")
                         Local $sOkMsg = _T("yt-dlp has been updated successfully!")
@@ -8216,21 +8233,19 @@ Func _Check_YTDLP_Update($bSilent = False)
                             Exit
                         EndIf
                     Else
-                        MsgBox(16, _T("Error"), _T("Failed to replace yt-dlp.exe. Please close any programs using it and try again."))
+                        _MsgLog(16, _T("Error"), _T("Failed to replace yt-dlp.exe. Please close any programs using it and try again."))
                         FileDelete($sSavePathTemp)
                     EndIf
                 EndIf
             EndIf
         Else
-            ; yt-dlp đã mới nhất -> kiểm tra Deno; hộp thoại "đã mới nhất" được gộp chung trong _Check_Deno_Update
             _Check_Deno_Update($bSilent, True)
         EndIf
     Else
-        If Not $bSilent Then MsgBox(16, _T("Error"), _T("Could not parse version information."))
+        If Not $bSilent Then _MsgLog(16, _T("Error"), _T("Could not parse version information."))
     EndIf
 EndFunc
 
-; Lấy phiên bản deno.exe hiện có trong lib (trả về "0" nếu chưa có)
 Func _Get_Deno_LocalVersion()
     If Not FileExists($YT_DENO_PATH) Then Return "0"
     Local $pid = Run('"' & $YT_DENO_PATH & '" --version', @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
@@ -8242,8 +8257,6 @@ Func _Get_Deno_LocalVersion()
     Return "0"
 EndFunc
 
-; Hỏi GitHub API của denoland/deno: trả về phiên bản mới nhất (vd "2.5.6", "" nếu lỗi)
-; và gán vào $sUrl link chính xác của file zip chứa deno.exe (nếu tìm thấy).
 Func _Get_Deno_LatestInfo(ByRef $sUrl)
     Local $sArch = "x86_64"
     If @OSArch = "ARM64" Then $sArch = "aarch64"
@@ -8267,18 +8280,18 @@ Func _Get_Deno_LatestInfo(ByRef $sUrl)
     Return $sLatest
 EndFunc
 
-; Kiểm tra cập nhật Deno độc lập với yt-dlp (thiếu deno.exe hoặc có bản mới hơn thì hỏi tải)
 Func _Check_Deno_Update($bSilent = False, $bYtdlpLatest = False)
     Local $sUrl = ""
     Local $sLatest = _Get_Deno_LatestInfo($sUrl)
     Local $sLocal = _Get_Deno_LocalVersion()
+    _AppLog("UPDATE", "deno local=" & $sLocal & " latest=" & $sLatest)
     Local $bMissing = ($sLocal = "0")
     Local $sYtPrefix = ""
     If $bYtdlpLatest Then $sYtPrefix = _T("yt-dlp is up to date.") & @CRLF
 
     If Not $bMissing Then
         If $sLatest = "" Then
-            If Not $bSilent Then MsgBox(48, _T("Check Update"), _TF("{1}Could not check the latest Deno version.", $sYtPrefix))
+            If Not $bSilent Then _MsgLog(48, _T("Check Update"), _TF("{1}Could not check the latest Deno version.", $sYtPrefix))
             Return
         EndIf
         If $sLocal = $sLatest Then
@@ -8314,16 +8327,12 @@ Func _Check_Deno_Update($bSilent = False, $bYtdlpLatest = False)
     EndIf
 EndFunc
 
-; Tải Deno từ https://github.com/denoland/deno/releases
-; File .exe nằm BÊN TRONG file zip "deno-<arch>-pc-windows-msvc.zip" của bản phát hành mới nhất,
-; nên hàm sẽ tải zip, giải nén rồi đặt deno.exe vào lib\deno.exe.
-; Trả về True nếu deno.exe đã sẵn sàng (đã mới nhất hoặc vừa cập nhật), False nếu lỗi.
 Func _Update_Deno()
     Local $sUrl = ""
     Local $sLatest = _Get_Deno_LatestInfo($sUrl)
 
-    ; Đã có deno.exe và (đã mới nhất hoặc không kiểm tra được phiên bản) thì bỏ qua
     Local $sLocal = _Get_Deno_LocalVersion()
+    _AppLog("UPDATE", "deno local=" & $sLocal & " latest=" & $sLatest)
     If $sLocal <> "0" And ($sLatest = "" Or $sLocal = $sLatest) Then Return True
 
     DirCreate(@ScriptDir & "\lib")
@@ -8353,23 +8362,21 @@ Func _Update_Deno()
     ProgressOff()
 
     If Not $bOk Or Not FileExists($sZip) Or FileGetSize($sZip) = 0 Then
-        MsgBox(16, _T("Error"), _TF("Failed to download Deno. Error code: {1}", $iErr))
+        _MsgLog(16, _T("Error"), _TF("Failed to download Deno. Error code: {1}", $iErr))
         FileDelete($sZip)
         Return False
     EndIf
 
-    ; Giải nén zip để lấy deno.exe
     _ReportStatus(_T("Extracting Deno"))
     RunWait('powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' & $sZip & ''' -DestinationPath ''' & $sTmpDir & ''' -Force"', @ScriptDir, @SW_HIDE)
     FileDelete($sZip)
 
     If Not FileExists($sTmpDir & "\deno.exe") Then
-        MsgBox(16, _T("Error"), _T("Could not find deno.exe in the downloaded Deno package."))
+        _MsgLog(16, _T("Error"), _T("Could not find deno.exe in the downloaded Deno package."))
         DirRemove($sTmpDir, 1)
         Return False
     EndIf
 
-    ; Đóng deno.exe đang chạy (nếu có) để ghi đè được file
     Local $iTry = 0
     While ProcessExists("deno.exe") And $iTry < 40
         ProcessClose("deno.exe")
@@ -8383,7 +8390,7 @@ Func _Update_Deno()
     DirRemove($sTmpDir, 1)
 
     If Not $bMoved Then
-        MsgBox(16, _T("Error"), _T("Failed to install deno.exe. Please close any programs using it and try again."))
+        _MsgLog(16, _T("Error"), _T("Failed to install deno.exe. Please close any programs using it and try again."))
         Return False
     EndIf
     Return True
@@ -8404,7 +8411,7 @@ Func _CheckGithubUpdate($bSilent = False)
     If Ping("github.com", 2000) = 0 And Ping("google.com", 2000) = 0 Then
          If Not $bSilent Then
              GuiDelete($hCheckGUI)
-             MsgBox(48, _T("Check Update"), _T("No internet connection."))
+             _MsgLog(48, _T("Check Update"), _T("No internet connection."))
          EndIf
          Return
     EndIf
@@ -8417,7 +8424,7 @@ Func _CheckGithubUpdate($bSilent = False)
     If Not IsObj($oHTTP) Then
         If Not $bSilent Then
             GuiDelete($hCheckGUI)
-            MsgBox(16, _T("Error"), _T("Cannot create HTTP Object."))
+            _MsgLog(16, _T("Error"), _T("Cannot create HTTP Object."))
         EndIf
         Return
     EndIf
@@ -8429,7 +8436,7 @@ Func _CheckGithubUpdate($bSilent = False)
     If @error Then
         If Not $bSilent Then
             GuiDelete($hCheckGUI)
-            MsgBox(48, _T("Check Update"), _T("Connection failed. Please check your internet."))
+            _MsgLog(48, _T("Check Update"), _T("Connection failed. Please check your internet."))
         EndIf
         Return
     EndIf
@@ -8437,7 +8444,7 @@ Func _CheckGithubUpdate($bSilent = False)
     If $oHTTP.Status <> 200 Then
         If Not $bSilent Then
             GuiDelete($hCheckGUI)
-            MsgBox(48, _T("Check Update"), _TF("Cannot connect to update server or no release found.\nStatus Code: {1}", $oHTTP.Status))
+            _MsgLog(48, _T("Check Update"), _TF("Cannot connect to update server or no release found.\nStatus Code: {1}", $oHTTP.Status))
         EndIf
         Return
     EndIf
@@ -8455,15 +8462,14 @@ Func _CheckGithubUpdate($bSilent = False)
         If $sLatestVersion <> $sLocalAppVersion Then
             _AppSoundPlay("sounds/update.wav")
 
-            ; Extract changelog from body
             Local $aBodyMatch = StringRegExp($sResponse, '"body":\s*"([^"\\]*(?:\\.[^"\\]*)*)"', 3)
             Local $sChangelog = ""
             If IsArray($aBodyMatch) Then
                 $sChangelog = _UnescapeJSON($aBodyMatch[0])
+                $sChangelog = _Changelog_ForLanguage($sChangelog)
                 $sChangelog = _StripMarkdown($sChangelog)
             EndIf
 
-            ; Custom Update GUI
             Local $hUpdateGUI = GUICreate(_T("Update Available"), 400, 420)
             GUISetBkColor($COLOR_BLUE)
             GUISetFont(9, 400, 0, "Segoe UI")
@@ -8478,7 +8484,7 @@ Func _CheckGithubUpdate($bSilent = False)
             GUICtrlCreateLabel(_TF("Changelog for {1}:", $sLatestVersion), 10, 70, 380, 20)
             GUICtrlSetColor(-1, 0xFFFFFF)
 
-            Local $editChangelog = GUICtrlCreateEdit($sChangelog, 10, 95, 380, 240, BitOR($ES_AUTOVSCROLL, $ES_READONLY, $WS_VSCROLL, $WS_TABSTOP))
+            Local $editChangelog = GUICtrlCreateEdit($sChangelog, 10, 95, 380, 240, BitOR($ES_AUTOVSCROLL, $ES_AUTOHSCROLL, $ES_READONLY, $WS_VSCROLL, $WS_HSCROLL, $WS_TABSTOP))
 
             GUICtrlCreateLabel(_T("Do you want to download and install this update now?"), 10, 345, 380, 20)
             GUICtrlSetColor(-1, 0xFFFFFF)
@@ -8489,7 +8495,7 @@ Func _CheckGithubUpdate($bSilent = False)
 
             GUISetState(@SW_SHOW, $hUpdateGUI)
 
-            Local $iUpdateAction = 0 ; 0=None, 1=Yes, 2=No
+            Local $iUpdateAction = 0
             While 1
                 Local $uMsg = GUIGetMsg()
                 If $uMsg = $GUI_EVENT_CLOSE Or $uMsg = $btnNo Then
@@ -8563,8 +8569,7 @@ Func _CheckGithubUpdate($bSilent = False)
                     EndSelect
 
                     Sleep(10)
-                    ; Tự động phát lại nhạc nếu kết thúc (Lặp lại)
-                    If _VLC_Direct_GetState() = 6 Then ; 6 = Ended
+                    If _VLC_Direct_GetState() = 6 Then
                         If Not $g_bMuteAppSounds Then _VLC_Direct_Play("file:///" & StringReplace(@ScriptDir & "\sounds\updating.wav", "\", "/"))
                         _VLC_Direct_SetVolume($g_iAppVolume)
                     EndIf
@@ -8586,12 +8591,11 @@ Func _CheckGithubUpdate($bSilent = False)
                 _VLC_Direct_Stop()
                 DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
 
-
                 ProgressOff()
                 GuiDelete($downloadGui)
 
                 If Not $bSuccess Then
-                    MsgBox(16, _T("Error"), _TF("Download failed. Error code: {1}", $iError))
+                    _MsgLog(16, _T("Error"), _TF("Download failed. Error code: {1}", $iError))
                     FileDelete($sSavePath)
                     Return
                 EndIf
@@ -8600,7 +8604,6 @@ Func _CheckGithubUpdate($bSilent = False)
                 _AppSoundPlay("sounds/updated.wav")
                 MsgBox(64, _T("Success"), _TF("Downloaded successfully!\nFile saved as: {1}", $sSavePath))
 Run("unzip.exe")
-                ; ShellExecute($sSavePath)
 Exit
                 EndIf
             EndIf
@@ -8611,7 +8614,7 @@ Exit
         EndIf
     Else
         If Not $bSilent Then
-            MsgBox(16, _T("Error"), _T("Could not parse version information."))
+            _MsgLog(16, _T("Error"), _T("Could not parse version information."))
         EndIf
     EndIf
 EndFunc
@@ -8640,6 +8643,44 @@ Func _ShowChangelog()
     WEnd
 EndFunc
 
+Func _Changelog_ForLanguage($sBody)
+    $sBody = String($sBody)
+    Local $sDefault = "", $iPos = 1, $iLen = StringLen($sBody)
+    While $iPos <= $iLen
+        Local $iOpen = StringInStr($sBody, "<!--", 0, 1, $iPos)
+        If $iOpen = 0 Then
+            $sDefault &= StringMid($sBody, $iPos)
+            ExitLoop
+        EndIf
+        $sDefault &= StringMid($sBody, $iPos, $iOpen - $iPos)
+        Local $iClose = StringInStr($sBody, "-->", 0, 1, $iOpen + 4)
+        Local $sComment
+        If $iClose = 0 Then
+            $sComment = StringMid($sBody, $iOpen + 4)
+        Else
+            $sComment = StringMid($sBody, $iOpen + 4, $iClose - $iOpen - 4)
+        EndIf
+        Local $aM = StringRegExp($sComment, "^\s*([A-Za-z0-9_\-]+)\s([\s\S]*)$", 3)
+        If IsArray($aM) Then
+            If _Changelog_CodeMatches($aM[0]) Then
+                Local $sText = StringStripWS($aM[1], 3)
+                If $sText <> "" Then Return $sText
+            EndIf
+        EndIf
+        If $iClose = 0 Then ExitLoop
+        $iPos = $iClose + 3
+    WEnd
+    Return StringStripWS($sDefault, 3)
+EndFunc
+
+Func _Changelog_CodeMatches($sCode)
+    $sCode = StringLower(StringReplace($sCode, "_", "-"))
+    Local $sLang = StringLower(StringReplace($g_sLanguage, "_", "-"))
+    Local $bLangVi = ($sLang = "vietnamese" Or $sLang = "vi" Or StringLeft($sLang, 3) = "vi-")
+    If Not $bLangVi Then Return False
+    Return ($sCode = "vietnamese" Or $sCode = "vi" Or StringLeft($sCode, 3) = "vi-")
+EndFunc
+
 Func _UnescapeJSON($sString)
     $sString = StringReplace($sString, '\"', '"')
     $sString = StringReplace($sString, '\\', '\')
@@ -8650,7 +8691,6 @@ Func _UnescapeJSON($sString)
     $sString = StringReplace($sString, '\r', @CR)
     $sString = StringReplace($sString, '\t', @TAB)
 
-    ; Handle \uXXXX
     Local $aMatch = StringRegExp($sString, "(?i)\\u([0-9a-f]{4})", 3)
     If IsArray($aMatch) Then
         For $i = 0 To UBound($aMatch) - 1
@@ -8662,30 +8702,18 @@ Func _UnescapeJSON($sString)
 EndFunc
 
 Func _StripMarkdown($sText)
-    ; Remove HTML tags (if any)
     $sText = StringRegExpReplace($sText, "<[^>]*>", "")
-    ; Remove bold and italic
     $sText = StringRegExpReplace($sText, "(\*\*|__)(.*?)\1", "$2")
     $sText = StringRegExpReplace($sText, "(\*|_)(.*?)\1", "$2")
-    ; Remove headers
     $sText = StringRegExpReplace($sText, "(?m)^#+\s+", "")
-    ; Remove links: [text](url) -> text
     $sText = StringRegExpReplace($sText, "\[(.*?)\]\(.*?\)", "$1")
-    ; Remove images: ![text](url) -> nothing
     $sText = StringRegExpReplace($sText, "!\[.*?\]\(.*?\)", "")
-    ; Remove inline code
     $sText = StringRegExpReplace($sText, "`(.+?)`", "$1")
-    ; Remove code blocks
     $sText = StringReplace($sText, "```", "")
-    ; Remove blockquotes
     $sText = StringRegExpReplace($sText, "(?m)^>\s+", "")
-    ; Remove list markers: -, *, + at the start of lines (with optional indentation)
     $sText = StringRegExpReplace($sText, "(?m)^\s*[\-\*\+]\s+", "")
-    ; Remove task lists: - [ ] or - [x]
     $sText = StringRegExpReplace($sText, "(?m)^\s*[\-\*\+]\s+\[[ xX]\]\s+", "")
-    ; Remove numbered lists: 1. 2. etc.
     $sText = StringRegExpReplace($sText, "(?m)^\s*\d+\.\s+", "")
-    ; Remove horizontal rules: ---, ***, ___
     $sText = StringRegExpReplace($sText, "(?m)^[\-\*_]{3,}\s*$", "")
     Return $sText
 EndFunc
@@ -8700,19 +8728,17 @@ Func _Get_YTDLP_LocalVersion()
 EndFunc
 
 Func _ShowSettings()
-    ; Lay danh sach thiet bi am thanh TRUOC khi tao cua so (buoc nay cham, de bi tac vu ngam chen vao giua)
     Local $aAudioDevices = _VLC_GetAudioOutputs()
-    $g_hSettingsGui = GUICreate(_T("Settings"), 450, 680, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP))
+    $g_hSettingsGui = GUICreate(_T("Settings"), 450, 720, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP))
     $g_iSettingsHelpCount = 0
     GUISwitch($g_hSettingsGui)
     GUISetBkColor($COLOR_BLUE)
     GUISetFont(9, 400, 0, "Segoe UI")
 
-    $g_hSettingsTab = GUICtrlCreateTab(10, 10, 430, 595)
+    $g_hSettingsTab = GUICtrlCreateTab(10, 10, 430, 635)
 
     $g_hSettingsDummyNext = GUICtrlCreateDummy()
     $g_hSettingsDummyPrev = GUICtrlCreateDummy()
-    ; Accelerators are often blocked by child controls, so we also use HotKeySet below.
     Local $hDummyEnterSet = GUICtrlCreateDummy()
     Local $aAccelSettings[3][2] = [["^{TAB}", $g_hSettingsDummyNext], ["^+{TAB}", $g_hSettingsDummyPrev], ["{ENTER}", $hDummyEnterSet]]
     Local $bEnterAccSet = True
@@ -8720,7 +8746,6 @@ Func _ShowSettings()
 
     Local $aTabItems[7]
     _HK_WorkInit()
-    ; --- Tab General ---
     $aTabItems[0] = GUICtrlCreateTabItem(_T("General"))
     GUICtrlCreateLabel(_T("General Settings"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -8739,7 +8764,7 @@ Func _ShowSettings()
     GUICtrlSetData($cbo_Language, StringTrimRight($sLangItems, 1))
     _GUICtrlComboBox_SetCurSel($cbo_Language, $iLangSel)
 
-    Local $chk_AutoUpdate = GUICtrlCreateCheckbox(_T("Automatically check for updates on startup"), 30, 110, 380, 20)
+    Local $chk_AutoUpdate = GUICtrlCreateCheckbox(_T("Automatically check for application updates on startup"), 30, 110, 380, 20)
     If $g_bAutoUpdate Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
@@ -8751,7 +8776,7 @@ Func _ShowSettings()
     If $g_bAutoDetectLink Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    Local $chk_AutoUpdateYTDLP = GUICtrlCreateCheckbox(_T("Automatically check for yt-dlp updates on startup"), 30, 200, 380, 20)
+    Local $chk_AutoUpdateYTDLP = GUICtrlCreateCheckbox(_T("Automatically check for YouTube components updates on startup"), 30, 200, 380, 20)
     If $g_bAutoUpdateYTDLP Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
@@ -8775,7 +8800,6 @@ Func _ShowSettings()
     If $g_bCheckSubsOnStart Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    ; --- Tab Player ---
     $aTabItems[1] = GUICtrlCreateTabItem(_T("Player"))
     GUICtrlCreateLabel(_T("Player Settings"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -8785,8 +8809,6 @@ Func _ShowSettings()
     GUICtrlSetColor(-1, 0xFFFFFF)
     Local $cbo_OutputDevice = GUICtrlCreateCombo("", 180, 75, 230, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select the audio output device. Use the arrow keys to browse the list in alphabetical order"))
-    ; Giữ "Default Audio Device" (phần tử đầu tiên) cố định ở đầu danh sách,
-    ; các thiết bị còn lại được sắp xếp theo thứ tự bảng chữ cái để dễ duyệt bằng trình đọc màn hình.
     If UBound($aAudioDevices) > 2 Then
         Local $aDevicesToSort[UBound($aAudioDevices) - 1][2]
         For $i = 1 To UBound($aAudioDevices) - 1
@@ -8827,7 +8849,6 @@ Func _ShowSettings()
     Local $cbo_AfterAction = GUICtrlCreateCombo("", 180, 170, 230, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select the action to take after the video finishes"))
     GUICtrlSetData(-1, _TL("Close the player|Replay video|Do nothing"), _T("Do nothing"))
-    ; Set current selection
     If $g_iAfterVideoAction = 0 Then
         _GUICtrlComboBox_SetCurSel($cbo_AfterAction, 0)
     ElseIf $g_iAfterVideoAction = 1 Then
@@ -8838,11 +8859,11 @@ Func _ShowSettings()
 
     GUICtrlCreateLabel(_T("Fast Forward Interval (Seconds):"), 30, 210, 200, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $inp_FFStep = GUICtrlCreateInput(String($g_iFFStep), 230, 205, 50, 20, 0x2000) ; 0x2000 = $ES_NUMBER
+    Local $inp_FFStep = GUICtrlCreateInput(String($g_iFFStep), 230, 205, 50, 20, 0x2000)
 
     GUICtrlCreateLabel(_T("Rewind Interval (Seconds):"), 30, 240, 200, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $inp_RWStep = GUICtrlCreateInput(String($g_iRWStep), 230, 235, 50, 20, 0x2000) ; 0x2000 = $ES_NUMBER
+    Local $inp_RWStep = GUICtrlCreateInput(String($g_iRWStep), 230, 235, 50, 20, 0x2000)
 
     Local $chk_ContinueWatching = GUICtrlCreateCheckbox(_T("Continue watching (Resume from last position)"), 30, 270, 380, 20)
     If $g_bContinueWatching Then GUICtrlSetState(-1, $GUI_CHECKED)
@@ -8868,7 +8889,7 @@ Func _ShowSettings()
     Local $cbo_Equalizer = GUICtrlCreateCombo("", 140, 395, 270, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select an equalizer preset. Choose Off to turn the equalizer off."))
     GUICtrlSetData(-1, _TL("Off|" & _EQ_PresetNames() & "|Custom"))
-    _GUICtrlComboBox_SetCurSel($cbo_Equalizer, ($g_iEqPreset = -2) ? 19 : $g_iEqPreset + 1) ; item 0 = Off, item n = preset n-1, last item (19) = Custom
+    _GUICtrlComboBox_SetCurSel($cbo_Equalizer, ($g_iEqPreset = -2) ? 19 : $g_iEqPreset + 1)
 
     Local $chk_NormalizeVolume = GUICtrlCreateCheckbox(_T("Normalize volume (keeps the loudness even between tracks)"), 30, 425, 380, 20)
     If $g_bNormalizeVolume Then GUICtrlSetState(-1, $GUI_CHECKED)
@@ -8885,16 +8906,14 @@ Func _ShowSettings()
     If $g_bAutoPan Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    ; Chi hien (va chi chinh duoc) khi Auto pan audio dang duoc check
     Local $lbl_AutoPanPeriod = GUICtrlCreateLabel(_T("Auto pan cycle time (seconds, 1 - 60):"), 30, 517, 250, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $inp_AutoPanPeriod = GUICtrlCreateInput(String($g_iAutoPanPeriod), 290, 512, 50, 20, 0x2000) ; 0x2000 = $ES_NUMBER
+    Local $inp_AutoPanPeriod = GUICtrlCreateInput(String($g_iAutoPanPeriod), 290, 512, 50, 20, 0x2000)
     If Not $g_bAutoPan Then
         GUICtrlSetState($lbl_AutoPanPeriod, BitOR($GUI_HIDE, $GUI_DISABLE))
         GUICtrlSetState($inp_AutoPanPeriod, BitOR($GUI_HIDE, $GUI_DISABLE))
     EndIf
 
-    ; Version 3.3: voice enhancement and chapter announcements
     GUICtrlCreateLabel(_T("Voice enhancement:"), 30, 552, 140, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
     Local $cbo_Voice = GUICtrlCreateCombo("", 180, 548, 230, 20, $CBS_DROPDOWNLIST)
@@ -8906,7 +8925,6 @@ Func _ShowSettings()
     If $g_bAnnounceChapters Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    ; --- Tab Download ---
     $aTabItems[2] = GUICtrlCreateTabItem(_T("Download"))
     GUICtrlCreateLabel(_T("Download Settings"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -8916,14 +8934,11 @@ Func _ShowSettings()
     GUICtrlCreateLabel(_T("Download Folder:"), 30, 80, 380, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
     Local $inp_DownloadPath = GUICtrlCreateEdit($sTempDLPath, 30, 105, 380, 60, BitOR($ES_READONLY, $WS_TABSTOP))
-    _AllowUIPI($inp_DownloadPath) ; Ensure screen reader access
-    ; Subclass to prevent manual typing if needed, but standard edit is better for accessibility.
-    ; We'll just leave it as standard edit so screen readers can read it easily.
+    _AllowUIPI($inp_DownloadPath)
 
     Local $btn_ChangePath = GUICtrlCreateButton(_T("Change Path"), 30, 175, 180, 30)
     Local $btn_ResetPath = GUICtrlCreateButton(_T("Reset to Default Directory"), 220, 175, 190, 30)
 
-    ; --- Tab Radio ---
     $aTabItems[3] = GUICtrlCreateTabItem(_T("Radio"))
     GUICtrlCreateLabel(_T("Radio Settings"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -8976,7 +8991,6 @@ Func _ShowSettings()
     GUICtrlSendMsg($sld_RecVol, 0x0415, 0, 10)
     GUICtrlSetData($sld_RecVol, $g_iRadioRecVolume)
 
-    ; --- Tab Search ---
     $aTabItems[4] = GUICtrlCreateTabItem(_T("Search"))
     GUICtrlCreateLabel(_T("Search Settings"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -8995,13 +9009,11 @@ Func _ShowSettings()
     Local $cbo_TypingSoundSet = GUICtrlCreateCombo("", 180, 135, 230, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select the typing sound set. The list is in alphabetical order. Use the arrow keys to browse"))
     GUICtrlSetData(-1, "1blueSwitch|2redSwitch|3brownSwitche|iPhone|Samsung_Galaxy|VDH_keyboard1|VDH_keyboard2", $g_sTypingSoundSet)
-    ; The list of sounds exists only while typing sounds are on (kept in step by _Settings_SyncTypingSet)
     If Not $g_bTypingSoundEnabled Then
         GUICtrlSetState($lbl_TypingSoundSet, BitOR($GUI_HIDE, $GUI_DISABLE))
         GUICtrlSetState($cbo_TypingSoundSet, BitOR($GUI_HIDE, $GUI_DISABLE))
     EndIf
 
-    ; --- Tab Data ---
     $aTabItems[5] = GUICtrlCreateTabItem(_T("Data"))
     GUICtrlCreateLabel(_T("Configuration Backup & Restore"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -9010,7 +9022,6 @@ Func _ShowSettings()
     Local $btn_Backup = GUICtrlCreateButton(_T("Backup Configuration..."), 30, 90, 200, 35)
     Local $btn_Restore = GUICtrlCreateButton(_T("Restore Configuration..."), 30, 140, 200, 35)
 
-    ; --- Tab Shortcuts ---
     $aTabItems[6] = GUICtrlCreateTabItem(_T("Shortcuts"))
     GUICtrlCreateLabel(_T("Keyboard Shortcuts"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -9028,12 +9039,11 @@ Func _ShowSettings()
     Local $btn_HKResetAll = GUICtrlCreateButton(_T("Reset all shortcuts"), 30, 475, 380, 30)
     _HK_FillList($lst_HK, 0)
 
-    GUICtrlCreateTabItem("") ; End Tab Control
+    GUICtrlCreateTabItem("")
 
-    Local $btn_Save = GUICtrlCreateButton(_T("Ok"), 120, 612, 100, 35)
-    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 230, 612, 100, 35)
+    Local $btn_Save = GUICtrlCreateButton(_T("Ok"), 120, 652, 100, 35)
+    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 230, 652, 100, 35)
 
-    ; F1 trong Settings: đọc mô tả của điều khiển đang focus
     _Settings_AddHelp($g_hSettingsTab, "Use the Left and Right Arrow keys, or Ctrl+Tab and Ctrl+Shift+Tab, to switch between the settings tabs. Press Tab to move to the controls of the selected tab.")
     _Settings_AddHelp($cbo_Language, "Chooses the language of the application. A different choice takes effect after the application restarts.")
     _Settings_AddHelp($chk_AutoUpdate, "Checks for a newer version of the application each time it starts.")
@@ -9091,10 +9101,8 @@ Func _ShowSettings()
 
     GUISetState(@SW_SHOW, $g_hSettingsGui)
 
-    ; Register WM_ACTIVATE to handle hotkeys only when window is active
     GUIRegisterMsg($WM_ACTIVATE, "_Settings_WM_ACTIVATE")
 
-    ; Initial activation
     _Settings_ToggleHotKeys(True)
 
     While 1
@@ -9163,7 +9171,6 @@ Func _ShowSettings()
                 If Not @error Then
                     If StringRight($sSavePath, 4) <> ".zip" Then $sSavePath &= ".zip"
 
-                    ; Use PowerShell to zip the entire SETTINGS_DIR
                     Local $sPSCmd = 'powershell -Command "Compress-Archive -Path ''' & $SETTINGS_DIR & '\*''' & ' -DestinationPath ''' & $sSavePath & ''' -Force"'
                     GUISetCursor(15, 1, $g_hSettingsGui)
                     Local $iPidZip = Run($sPSCmd, "", @SW_HIDE)
@@ -9176,7 +9183,7 @@ Func _ShowSettings()
                     If FileExists($sSavePath) Then
                         MsgBox(64, _T("Backup Completed"), _TF("The configuration backup has been created successfully at:\n{1}", $sSavePath))
                     Else
-                        MsgBox(16, _T("Error"), _T("Failed to create backup. Please check if you have write permissions."))
+                        _MsgLog(16, _T("Error"), _T("Failed to create backup. Please check if you have write permissions."))
                     EndIf
                 EndIf
 
@@ -9185,8 +9192,7 @@ Func _ShowSettings()
                 If Not @error Then
                     _AppSoundPlay("sounds/restart.wav")
                     Local $iConfirm = MsgBox(4, _T("Confirm Restore"), _T("Restoring data will overwrite your current configuration and restart the program. Are you sure you want to proceed?"))
-                    If $iConfirm = 6 Then ; Yes
-                        ; Use PowerShell to unzip to SETTINGS_DIR
+                    If $iConfirm = 6 Then
                         Local $sPSCmd = 'powershell -Command "Expand-Archive -Path ''' & $sOpenPath & ''' -DestinationPath ''' & $SETTINGS_DIR & ''' -Force"'
                         GUISetCursor(15, 1, $g_hSettingsGui)
                         Local $iPidUnzip = Run($sPSCmd, "", @SW_HIDE)
@@ -9207,7 +9213,6 @@ Func _ShowSettings()
                 If GUICtrlRead($chk_AutoPan) = $GUI_CHECKED Then
                     GUICtrlSetState($lbl_AutoPanPeriod, BitOR($GUI_SHOW, $GUI_ENABLE))
                     GUICtrlSetState($inp_AutoPanPeriod, BitOR($GUI_SHOW, $GUI_ENABLE))
-                    ; Khong tu dong chuyen focus sang o nhap thoi gian: focus o lai tren checkbox Auto pan
                 Else
                     GUICtrlSetState($lbl_AutoPanPeriod, BitOR($GUI_HIDE, $GUI_DISABLE))
                     GUICtrlSetState($inp_AutoPanPeriod, BitOR($GUI_HIDE, $GUI_DISABLE))
@@ -9242,7 +9247,6 @@ Func _ShowSettings()
                 ShellExecute($sTempRecPath)
 
             Case $cbo_RecFormat
-                ; WAV is not compressed: the bitrate does not apply
                 If _GUICtrlComboBox_GetCurSel($cbo_RecFormat) = 3 Then
                     GUICtrlSetState($cbo_RecBitrate, $GUI_DISABLE)
                 Else
@@ -9250,7 +9254,6 @@ Func _ShowSettings()
                 EndIf
 
             Case $btn_Save
-                ; Read checkbox states
                 $g_bAutoUpdate = (GUICtrlRead($chk_AutoUpdate) = $GUI_CHECKED)
                 $g_bAutoStart = (GUICtrlRead($chk_AutoStart) = $GUI_CHECKED)
                 $g_bAutoDetectLink = (GUICtrlRead($chk_AutoDetect) = $GUI_CHECKED)
@@ -9259,14 +9262,14 @@ Func _ShowSettings()
                 $g_bShowLogo = (GUICtrlRead($chk_ShowLogo) = $GUI_CHECKED)
                 $g_bShowLicenseConfirm = (GUICtrlRead($chk_ShowLicenseConfirm) = $GUI_CHECKED)
                 $g_bCheckSubsOnStart = (GUICtrlRead($chk_CheckSubs) = $GUI_CHECKED)
-                If $g_bMuteAppSounds Then DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0) ; dừng âm thanh đang phát
+                If $g_bMuteAppSounds Then DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
                 $g_bVoiceAutoSearch = (GUICtrlRead($chk_VoiceAutoSearch) = $GUI_CHECKED)
                 $g_bTypingSoundEnabled = (GUICtrlRead($chk_TypingSound) = $GUI_CHECKED)
                 $g_sTypingSoundSet = GUICtrlRead($cbo_TypingSoundSet)
                 $g_bSkipSilence = (GUICtrlRead($chk_SkipSilence) = $GUI_CHECKED)
                 Local $iEqSel = _GUICtrlComboBox_GetCurSel($cbo_Equalizer)
                 If $iEqSel = 19 Then
-                    $g_iEqPreset = -2 ; Custom curve (set in the Equalizer window)
+                    $g_iEqPreset = -2
                 Else
                     $g_iEqPreset = $iEqSel - 1
                     If $g_iEqPreset < -1 Or $g_iEqPreset > 17 Then $g_iEqPreset = -1
@@ -9275,14 +9278,13 @@ Func _ShowSettings()
                 $g_iVoiceMode = _GUICtrlComboBox_GetCurSel($cbo_Voice)
                 If $g_iVoiceMode < 0 Or $g_iVoiceMode > 2 Then $g_iVoiceMode = 0
                 $g_bAnnounceChapters = (GUICtrlRead($chk_AnnounceChapters) = $GUI_CHECKED)
-                _VLC_ApplyEqualizer() ; applies to the track that is playing, if any
+                _VLC_ApplyEqualizer()
                 $g_iStereoMode = _GUICtrlComboBox_GetCurSel($cbo_StereoMode)
                 If $g_iStereoMode < 0 Or $g_iStereoMode > 4 Then $g_iStereoMode = 0
-                _VLC_ApplyStereoMode() ; applies to the track that is playing, if any (re-checked every 0.5s in the player loop)
+                _VLC_ApplyStereoMode()
                 Local $bNewAutoPan = (GUICtrlRead($chk_AutoPan) = $GUI_CHECKED)
                 If $bNewAutoPan <> $g_bAutoPan Then
                     $g_bAutoPan = $bNewAutoPan
-                    ; Bat auto pan: bo pan thu cong ve 0 va bat dau troi tu giua. Tat auto pan: tra am thanh ve giua.
                     $g_iPanStep = 0
                     $g_fPan = 0.0
                     $g_fAutoPanPhase = 0.0
@@ -9295,7 +9297,7 @@ Func _ShowSettings()
                     If $iNewPeriod > 60 Then $iNewPeriod = 60
                     $g_iAutoPanPeriod = $iNewPeriod
                 EndIf
-                _Pan_Sync(True) ; left ear only / right ear only (and going back to normal) work through the audio session channel levels
+                _Pan_Sync(True)
                 $g_bContinueWatching = (GUICtrlRead($chk_ContinueWatching) = $GUI_CHECKED)
                 $g_bResumeLocal = (GUICtrlRead($chk_ResumeLocal) = $GUI_CHECKED)
                 $g_bSaveHistory = (GUICtrlRead($chk_SaveHistory) = $GUI_CHECKED)
@@ -9333,7 +9335,6 @@ Func _ShowSettings()
                     IniWrite($CONFIG_FILE, "Settings", "AudioDeviceID", $g_sAudioDeviceID)
                 EndIf
 
-                ; Save to INI
                 IniWrite($CONFIG_FILE, "Settings", "AutoUpdate", $g_bAutoUpdate ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "AutoStart", $g_bAutoStart ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "AutoDetectLink", $g_bAutoDetectLink ? "true" : "false")
@@ -9370,7 +9371,6 @@ Func _ShowSettings()
                 IniWrite($CONFIG_FILE, "Settings", "CheckSubsOnStart", $g_bCheckSubsOnStart ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "TypingSoundEnabled", $g_bTypingSoundEnabled ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "TypingSoundSet", $g_sTypingSoundSet)
-                ; --- Radio recording ---
                 Local $iRecSel = _GUICtrlComboBox_GetCurSel($cbo_RecFormat)
                 If $iRecSel >= 0 And $iRecSel < UBound($g_aRadioRecFormats) Then $g_sRadioRecFormat = $g_aRadioRecFormats[$iRecSel]
                 $iRecSel = _GUICtrlComboBox_GetCurSel($cbo_RecBitrate)
@@ -9394,11 +9394,9 @@ Func _ShowSettings()
                 If $g_iRadioRecVolume > 100 Then $g_iRadioRecVolume = 100
                 IniWrite($CONFIG_FILE, "Settings", "RadioRecVolume", String($g_iRadioRecVolume))
                 _ResolveTypingSounds()
-                _HK_CommitWork() ; luu phim tat tuy chinh va ap dung ngay cho cua so chinh
-                ; Handle Auto-start in Registry
+                _HK_CommitWork()
                 Local $sRegKey = "HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run"
                 If $g_bAutoStart Then
-                    ; Use @ScriptFullPath and ensure working directory by using a cmd trick or just trust FileChangeDir
                     RegWrite($sRegKey, "VDHMediaCenter", "REG_SZ", '"' & @ScriptFullPath & '"')
                 Else
                     RegDelete($sRegKey, "VDHMediaCenter")
@@ -9409,7 +9407,6 @@ Func _ShowSettings()
                 HotKeySet("{F1}")
                 GUIDelete($g_hSettingsGui)
                 If $bLangChanged Then
-                    ; Ask in the CURRENT language. The new language is saved and applied only if the user says Yes.
                     _AppSoundPlay("sounds/restart.wav")
                     Local $iLangBox = MsgBox(4, _T("Restart Required"), _T("To change the display language the application needs to restart. Restart now?"))
                     If $iLangBox = 6 Then
@@ -9420,7 +9417,6 @@ Func _ShowSettings()
                     EndIf
                 EndIf
                 If $bDeviceChanged Then
-                    ; the Player and the Radio share one libvlc instance: recreate it with the new device, no restart needed
                     While $g_iPanSess > 0
                         _Pan_DropSession($g_iPanSess - 1)
                     WEnd
@@ -9441,7 +9437,6 @@ Func _ShowSettings()
     WEnd
 EndFunc
 
-; Helper for ComboBox
 Func _GUICtrlComboBox_SetCurSel($hWnd, $iIndex)
     Local $hCombo = IsHWnd($hWnd) ? $hWnd : GUICtrlGetHandle($hWnd)
     Return _SendMessage($hCombo, $CB_SETCURSEL, $iIndex, 0)
@@ -9483,13 +9478,12 @@ Func _ShowGoToTime()
     _AllowUIPI($inpMin)
     _AllowUIPI($inpSec)
 
-    ; Set initial values once
-    Local $iCurPos = Int((_VLC_Direct_GetTime() / 1000))
+    Local $iCurPos = Int((_VLC_Direct_GetSeekBase() / 1000))
     GUICtrlSetData($inpMin, Int($iCurPos / 60))
     GUICtrlSetData($inpSec, Mod($iCurPos, 60))
 
     ControlFocus($hGoToTimeGui, "", $inpMin)
-    GUICtrlSendMsg($inpMin, 0x00B1, 0, -1) ; EM_SETSEL
+    GUICtrlSendMsg($inpMin, 0x00B1, 0, -1)
 
     While 1
         Local $nMsg = GUIGetMsg()
@@ -9513,7 +9507,7 @@ EndFunc
 
 Func _Settings_WM_ACTIVATE($hWnd, $iMsg, $iwParam, $ilParam)
     If $hWnd = $g_hSettingsGui Then
-        Local $iActive = BitAND($iwParam, 0xFFFF) ; WA_ACTIVE or WA_CLICKACTIVE
+        Local $iActive = BitAND($iwParam, 0xFFFF)
         _Settings_ToggleHotKeys($iActive <> 0)
     EndIf
     Return $GUI_RUNDEFMSG
@@ -9543,7 +9537,6 @@ Func _Settings_HotKey_Prev()
     EndIf
 EndFunc
 
-; Đăng ký mô tả (F1) cho một điều khiển trong Settings
 Func _Settings_AddHelp($idCtrl, $sText)
     If $g_iSettingsHelpCount >= UBound($g_aSettingsHelp) Then Return
     Local $hCtrl = GUICtrlGetHandle($idCtrl)
@@ -9553,7 +9546,6 @@ Func _Settings_AddHelp($idCtrl, $sText)
     $g_iSettingsHelpCount += 1
 EndFunc
 
-; F1 trong Settings: đọc mô tả của điều khiển đang được focus
 Func _Settings_HotKey_F1()
     If Not WinActive($g_hSettingsGui) Then Return
     Local $aFocus = DllCall("user32.dll", "hwnd", "GetFocus")
@@ -9565,7 +9557,6 @@ Func _Settings_HotKey_F1()
     EndIf
     Local $sHelp = ""
     For $i = 0 To $g_iSettingsHelpCount - 1
-        ; Combo box có ô soạn thảo bên trong nên so sánh cả điều khiển cha
         If $hFocus And ($g_aSettingsHelp[$i][0] = $hFocus Or $g_aSettingsHelp[$i][0] = $hParent) Then
             $sHelp = $g_aSettingsHelp[$i][1]
             ExitLoop
@@ -9606,14 +9597,12 @@ Func _Downloader_HotKey_Prev()
 EndFunc
 
 Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
-    ; 1. Hiển thị hộp thoại Loading
     Local $hLoad = GUICreate(_T("Loading"), 300, 80, -1, -1, $WS_POPUP, BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW))
     GUISetBkColor(0xFFFFFF)
     GUICtrlCreateLabel(_TF("Loading playlist: {1}...", $sPlaylistTitle), 10, 25, 280, 40, $SS_CENTER)
     GUISetState(@SW_SHOW, $hLoad)
     _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
 
-    ; 2. Tải danh sách video bằng yt-dlp - Đưa I: xuống cuối để đảm bảo T và D đã có trước khi Add
     Local $sParams = '--flat-playlist --print "T:%(title)s" --print "D:%(duration_string)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- "' & $sPlaylistID & '"'
     Local $sFullCmd = $YT_DLP_EXE & ' ' & $sParams
     Local $iPID = Run($sFullCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
@@ -9628,6 +9617,7 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
     WEnd
     $bData &= StdoutRead($iPID, False, True)
     $sErr &= StderrRead($iPID)
+    _LogProcErr("_ShowPlaylistVideos", $sErr)
 
     Local $sOutput = BinaryToString($bData, 4)
     DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
@@ -9638,11 +9628,10 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
     If $aLines[0] <= 1 And $sOutput == "" Then
         Local $sShowErr = _T("Could not load videos from this playlist.")
         If $sErr <> "" Then $sShowErr &= " " & _TF("Details: {1}", StringLeft(StringStripWS($sErr, 3), 100))
-        MsgBox(16, _T("Error"), $sShowErr)
+        _MsgLog(16, _T("Error"), $sShowErr)
         Return
     EndIf
 
-    ; 3. Tạo GUI danh sách video
     Local $hPlGui = GUICreate(_TF("Playlist Videos: {1}", $sPlaylistTitle), 400, 460)
     GUISetBkColor($COLOR_BLUE)
     GUICtrlCreateLabel(_T("Videos in this playlist:"), 10, 10, 380, 20)
@@ -9667,7 +9656,6 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
             $sCurrentD = StringTrimLeft($sLine, 2)
         EndIf
 
-        ; Trigger khi có ID (vì ID in cuối cùng)
         If $sCurrentI <> "" Then
             $iPlCount += 1
             Local $sDisp = $iPlCount & ". " & ($sCurrentT <> "" And $sCurrentT <> "NA" ? $sCurrentT : _T("Unknown Title"))
@@ -9686,7 +9674,7 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
     Next
 
     If $iPlCount == 0 Then
-        MsgBox(16, _T("Error"), _T("No videos found in this playlist."))
+        _MsgLog(16, _T("Error"), _T("No videos found in this playlist."))
         GUIDelete($hPlGui)
         Return
     EndIf
@@ -9718,7 +9706,6 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
                 If $iIndex <> -1 Then
                     Local $bAudio = ($nMsg = $hDummyAudioPl)
 
-                    ; Tạm thời copy các mảng kết quả tìm kiếm để _PlayLoop hoạt động
                     Local $aSavedIds = $aSearchIds
                     Local $aSavedTitles = $aSearchTitles
                     Local $aSavedTypes = $aSearchTypes
@@ -9731,7 +9718,6 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
 
                     _PlayLoop($iIndex, $bAudio)
 
-                    ; Khôi phục lại mảng tìm kiếm gốc
                     $aSearchIds = $aSavedIds
                     $aSearchTitles = $aSavedTitles
                     $aSearchTypes = $aSavedTypes
@@ -9741,16 +9727,13 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
     WEnd
 EndFunc
 
-; $iMax > 0: only the latest $iMax videos are listed (used when a subscription is opened)
 Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
-    ; 1. Hiển thị hộp thoại Loading video
     Local $hLoad = GUICreate(_T("Loading"), 300, 80, -1, -1, $WS_POPUP, BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW))
     GUISetBkColor(0xFFFFFF)
     GUICtrlCreateLabel(_TF("Loading all videos from: {1}...", $sChannelTitle), 10, 25, 280, 40, $SS_CENTER)
     GUISetState(@SW_SHOW, $hLoad)
     _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
 
-    ; 2. Tải danh sách video bằng yt-dlp từ tab videos của channel
     Local $sUrl = _YTS_ChannelUrl($sChannelID)
     Local $sLimit = ""
     If $iMax > 0 Then $sLimit = ' --playlist-end ' & $iMax
@@ -9769,6 +9752,7 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
     WEnd
     $bData &= StdoutRead($iPID, False, True)
     $sErr &= StderrRead($iPID)
+    _LogProcErr("_ShowChannelVideos", $sErr)
 
     Local $sOutput = BinaryToString($bData, 4)
     DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
@@ -9777,11 +9761,10 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
 
     Local $aLines = StringSplit(StringStripCR($sOutput), @LF)
     If $aLines[0] <= 1 And $sOutput == "" Then
-        MsgBox(16, _T("Error"), _T("Could not load videos from this channel."))
+        _MsgLog(16, _T("Error"), _T("Could not load videos from this channel."))
         Return
     EndIf
 
-    ; 3. Tạo GUI danh sách video
     Local $hChGui = GUICreate(_TF("Channel Videos: {1}", $sChannelTitle), 400, 460)
     GUISetBkColor($COLOR_BLUE)
     GUICtrlCreateLabel(_T("Videos from this channel:"), 10, 10, 380, 20)
@@ -9823,17 +9806,16 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
             $aChIds[$iChCount] = $sCurrentI
             $aChTitles[$iChCount] = $sCurrentT
             $aChTypes[$iChCount] = "video"
-            $sCurrentI = "" ; Reset for next entry
+            $sCurrentI = ""
         EndIf
     Next
 
     If $iChCount == 0 Then
-        MsgBox(16, _T("Error"), _T("No videos found in this channel."))
+        _MsgLog(16, _T("Error"), _T("No videos found in this channel."))
         GUIDelete($hChGui)
         Return
     EndIf
 
-    ; Subscribed channel: the videos published since the last visit are marked "New", then they count as seen
     If $bSub Then
         Local $sSeenCh = _YTS_GetSeen($sChannelID), $iNewCh = 0
         If $sSeenCh <> "" Then
@@ -9951,7 +9933,6 @@ Func _ShowCollections()
     While 1
         Local $nMsg = _GuiMsg($hColGui)
 
-        ; Handle Enter key for buttons
         If $nMsg = $hDummyEnterCol Then
             Local $hFocus = ControlGetHandle($hColGui, "", ControlGetFocus($hColGui))
             Switch $hFocus
@@ -9968,7 +9949,6 @@ Func _ShowCollections()
                 Case GUICtrlGetHandle($btn_close)
                     $nMsg = $btn_close
                 Case GUICtrlGetHandle($lst_col)
-                    ; Standard Enter on list behavior handled in main Switch below
                 Case Else
                     ContinueLoop
             EndSwitch
@@ -9985,7 +9965,7 @@ Func _ShowCollections()
                 If Not @error And $sName <> "" Then
                     Local $sFile = $COLLECTIONS_DIR & "\" & $sName & ".col"
                     If FileExists($sFile) Then
-                        MsgBox(48, _T("Warning"), _T("A collection with this name already exists."))
+                        _MsgLog(48, _T("Warning"), _T("A collection with this name already exists."))
                     Else
                         Local $hFile = FileOpen($sFile, 2 + 256)
                         FileClose($hFile)
@@ -9997,7 +9977,7 @@ Func _ShowCollections()
             Case $btn_rename
                 Local $iSel = _GUICtrlListBox_GetCurSel($lst_col)
                 If $iSel = -1 Then
-                    MsgBox(48, _T("Warning"), _T("Please select a collection from the list to rename."))
+                    _MsgLog(48, _T("Warning"), _T("Please select a collection from the list to rename."))
                     ContinueLoop
                 EndIf
                 Local $sOldNameWithCount = _GUICtrlListBox_GetText($lst_col, $iSel)
@@ -10008,14 +9988,14 @@ Func _ShowCollections()
                         _LoadCollectionsList($lst_col, $sNewName)
                         _NVDA_Speak(_TF("Collection renamed to {1}", $sNewName))
                     Else
-                        MsgBox(16, _T("Error"), _T("Could not rename collection. Ensure the name is valid."))
+                        _MsgLog(16, _T("Error"), _T("Could not rename collection. Ensure the name is valid."))
                     EndIf
                 EndIf
 
             Case $btn_delete
                 Local $iSel = _GUICtrlListBox_GetCurSel($lst_col)
                 If $iSel = -1 Then
-                    MsgBox(48, _T("Warning"), _T("Please select a collection from the list to delete."))
+                    _MsgLog(48, _T("Warning"), _T("Please select a collection from the list to delete."))
                     ContinueLoop
                 EndIf
                 Local $sNameWithCount = _GUICtrlListBox_GetText($lst_col, $iSel)
@@ -10029,7 +10009,7 @@ Func _ShowCollections()
             Case $btn_download
                 Local $iSel = _GUICtrlListBox_GetCurSel($lst_col)
                 If $iSel = -1 Then
-                    MsgBox(48, _T("Warning"), _T("Please select a collection from the list to download."))
+                    _MsgLog(48, _T("Warning"), _T("Please select a collection from the list to download."))
                     ContinueLoop
                 EndIf
                 Local $sNameWithCount = _GUICtrlListBox_GetText($lst_col, $iSel)
@@ -10039,7 +10019,7 @@ Func _ShowCollections()
             Case $btn_shuffle
                 Local $iSel = _GUICtrlListBox_GetCurSel($lst_col)
                 If $iSel = -1 Then
-                    MsgBox(48, _T("Warning"), _T("Please select a collection from the list to shuffle."))
+                    _MsgLog(48, _T("Warning"), _T("Please select a collection from the list to shuffle."))
                     ContinueLoop
                 EndIf
                 Local $sNameWithCount = _GUICtrlListBox_GetText($lst_col, $iSel)
@@ -10047,15 +10027,14 @@ Func _ShowCollections()
                 _PlayShuffleCollection($sName)
 
             Case $hDummyEnterCol
-                ; Standard Enter on list behavior
                 Local $iSel = _GUICtrlListBox_GetCurSel($lst_col)
                 If $iSel = -1 Then
-                    MsgBox(48, _T("Warning"), _T("Please select a collection from the list to open."))
+                    _MsgLog(48, _T("Warning"), _T("Please select a collection from the list to open."))
                 Else
                     Local $sNameWithCount = _GUICtrlListBox_GetText($lst_col, $iSel)
                     Local $sName = StringRegExpReplace($sNameWithCount, " \(\d+ videos?\)$", "")
                     _ShowCollectionItems($sName)
-                    _LoadCollectionsList($lst_col, $sName) ; Refresh list and restore selection
+                    _LoadCollectionsList($lst_col, $sName)
                     ControlFocus($hColGui, "", $lst_col)
                 EndIf
         EndSwitch
@@ -10066,7 +10045,6 @@ Func _GetCollectionCount($sName)
     Local $sFile = $COLLECTIONS_DIR & "\" & $sName & ".col"
     Local $hFile = FileOpen($sFile, 0 + 256)
     If $hFile = -1 Then Return 0
-    ; Doc ca file 1 lan roi dem dong co dau "|" (nhanh hon doc tung dong)
     Local $sContent = FileRead($hFile)
     FileClose($hFile)
     If $sContent = "" Then Return 0
@@ -10203,7 +10181,6 @@ Func _ShowCollectionItemContextMenu($sColFile, $hParent, $hList, ByRef $aIds, By
 
     If $iCmd <= 0 Then Return
 
-    ; Temp swap globals for actions
     Local $aSavedIds = $aSearchIds
     Local $aSavedTitles = $aSearchTitles
     Local $iSavedTotal = $iTotalLoaded
@@ -10238,11 +10215,11 @@ Func _ShowCollectionItemContextMenu($sColFile, $hParent, $hList, ByRef $aIds, By
             Else
                 _AddFavorite($sID, $sTitle)
             EndIf
-        Case 1011 ; Telegram
+        Case 1011
             _ShowShareLinkDialog("telegram", $sID, $sTitle, $hParent)
-        Case 1012 ; Facebook
+        Case 1012
             _ShowShareLinkDialog("facebook", $sID, $sTitle, $hParent)
-        Case 2001 ; Remove from THIS collection
+        Case 2001
             _RemoveFromCollection($sColFile, $sID)
             _LoadCollectionItems($sColFile, $hList, $aIds, $aTitles)
             _GUICtrlListBox_SetCurSel($hList, $iSel)
@@ -10320,12 +10297,11 @@ Func _DownloadCollection($sColName)
     FileClose($hFile)
 
     If UBound($aLinks) <= 1 Then
-        MsgBox(48, _T("Info"), _T("Collection is empty."))
+        _MsgLog(48, _T("Info"), _T("Collection is empty."))
         Return
     EndIf
 
-    ; --- Show Format Selection Dialog ---
-    Local $hDLGui = GUICreate(_TF("Download Collection: {1}", $sColName), 400, 160, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU), $WS_EX_TOPMOST)
+    Local $hDLGui = GUICreate(_TF("Download Collection: {1}", $sColName), 400, 185, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU), $WS_EX_TOPMOST)
     GUISetBkColor($COLOR_BLUE)
 
     GUICtrlCreateLabel(_T("Select Format for entire collection:"), 10, 20, 380, 20)
@@ -10340,14 +10316,18 @@ Func _DownloadCollection($sColName)
     GUICtrlSetTip(-1, _T("Select the bitrate (kbps). Use the arrow keys to browse from low to high"))
     GUICtrlSetData(-1, _TL("128 kbps|192 kbps|256 kbps|320 kbps"), _T("320 kbps"))
 
-    Local $btn_Start = GUICtrlCreateButton(_T("Start Download"), 10, 100, 255, 40)
+    Local $chk_split = GUICtrlCreateCheckbox(_T("Split into chapters (one file per chapter)"), 10, 80, 380, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+
+    Local $btn_Start = GUICtrlCreateButton(_T("Start Download"), 10, 120, 255, 40)
     GUICtrlSetState(-1, $GUI_DEFBUTTON)
-    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 275, 100, 115, 40)
+    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 275, 120, 115, 40)
 
     GUISetState(@SW_SHOW, $hDLGui)
 
     Local $sSelectedFmt = ""
     Local $sSelectedBitrate = ""
+    Local $bSplit = False
     Local $bProceed = False
 
     While 1
@@ -10358,6 +10338,7 @@ Func _DownloadCollection($sColName)
         ElseIf $nMsg = $btn_Start Then
             $sSelectedFmt = _TR(GUICtrlRead($cboFormat))
             $sSelectedBitrate = GUICtrlRead($cboBitrate)
+            $bSplit = (GUICtrlRead($chk_split) = $GUI_CHECKED)
             $bProceed = True
             GUIDelete($hDLGui)
             ExitLoop
@@ -10385,6 +10366,7 @@ Func _DownloadCollection($sColName)
     If $iKbps <> "" And (StringInStr($sSelectedFmt, "Audio") Or StringInStr($sSelectedFmt, "MP3") Or StringInStr($sSelectedFmt, "WAV") Or StringInStr($sSelectedFmt, "M4A") Or StringInStr($sSelectedFmt, "OGG")) Then
         $sFmt &= " --audio-quality " & $iKbps & "k"
     EndIf
+    If $bSplit Then $sFmt &= " --split-chapters -o ""chapter:%(section_number)02d - %(section_title)s.%(ext)s"""
 
     Local $sFinalDownloadPath = $g_sDownloadPath
     If StringStripWS($sFinalDownloadPath, 3) = "" Then $sFinalDownloadPath = @ScriptDir & "\download"
@@ -10454,7 +10436,7 @@ Func _AddtoCollection($sID, $sTitle)
                 FileClose($hFileRead)
 
                 If StringInStr($sContent, $sID & "|") Then
-                    MsgBox(48, _T("Info"), _T("This video is already in the collection."))
+                    _MsgLog(48, _T("Info"), _T("This video is already in the collection."))
                 Else
                     Local $hFileWrite = FileOpen($sFile, 1 + 256)
                     If $hFileWrite <> -1 Then
@@ -10463,7 +10445,7 @@ Func _AddtoCollection($sID, $sTitle)
                         _NVDA_Speak(_TF("Added to collection {1}", $sColName))
                         MsgBox(64, _T("Success"), _T("Added to collection successfully!"))
                     Else
-                        MsgBox(16, _T("Error"), _T("Could not open collection file for writing."))
+                        _MsgLog(16, _T("Error"), _T("Could not open collection file for writing."))
                     EndIf
                 EndIf
                 GUIDelete($hSelectCol)
@@ -10571,13 +10553,12 @@ Func _PlayShuffleCollection($sColName)
     FileClose($hFile)
 
     If $iCount < 2 Then
-        MsgBox(48, _T("Warning"), _T("Collection must have at least 2 videos to shuffle."))
+        _MsgLog(48, _T("Warning"), _T("Collection must have at least 2 videos to shuffle."))
         Return
     EndIf
 
-    ; Shuffle
     Local $aIndex[1]
-    _ArrayAdd($aIndex, 0) ; Not used
+    _ArrayAdd($aIndex, 0)
     For $i = 1 To $iCount
         _ArrayAdd($aIndex, $i)
     Next
@@ -10619,7 +10600,7 @@ Func _ShowCollectionContextMenu_Shuffle($hParent, $hList)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Play shuffle"), 3001)
 
     If $iCount < 2 Then
-        _GUICtrlMenu_EnableMenuItem($hMenu, 3001, 1) ; Disable if less than 2
+        _GUICtrlMenu_EnableMenuItem($hMenu, 3001, 1)
     EndIf
 
     Local $iCmd = _GUICtrlMenu_TrackPopupMenu($hMenu, $hParent, MouseGetPos(0), MouseGetPos(1), 1, 1, 2)
@@ -10630,7 +10611,6 @@ Func _ShowCollectionContextMenu_Shuffle($hParent, $hList)
     EndIf
 EndFunc
 
-; --- Helper functions for Continue Watching feature ---
 Func _SavePlaybackPosition($sID, $iMS)
     If $sID = "" Then Return
     IniWrite($PLAYBACK_POSITIONS_FILE, "Positions", $sID, String($iMS))
@@ -10641,19 +10621,14 @@ If $sID = "" Then Return 0
     Return Int(IniRead($PLAYBACK_POSITIONS_FILE, "Positions", $sID, "0"))
 EndFunc
 
-; Fixes UIPI isolation issues for windows
 Func _AllowUIPI($hWnd)
     If Not IsHWnd($hWnd) Then Return False
-    Local $aResult = DllCall("user32.dll", "bool", "ChangeWindowMessageFilterEx", "hwnd", $hWnd, "uint", 0x0049, "dword", 1, "ptr", 0) ; WM_COPYGLOBALDATA
-    $aResult = DllCall("user32.dll", "bool", "ChangeWindowMessageFilterEx", "hwnd", $hWnd, "uint", 0x0233, "dword", 1, "ptr", 0) ; WM_DROPFILES
-    $aResult = DllCall("user32.dll", "bool", "ChangeWindowMessageFilterEx", "hwnd", $hWnd, "uint", 0x004A, "dword", 1, "ptr", 0) ; WM_COPYDATA
+    Local $aResult = DllCall("user32.dll", "bool", "ChangeWindowMessageFilterEx", "hwnd", $hWnd, "uint", 0x0049, "dword", 1, "ptr", 0)
+    $aResult = DllCall("user32.dll", "bool", "ChangeWindowMessageFilterEx", "hwnd", $hWnd, "uint", 0x0233, "dword", 1, "ptr", 0)
+    $aResult = DllCall("user32.dll", "bool", "ChangeWindowMessageFilterEx", "hwnd", $hWnd, "uint", 0x004A, "dword", 1, "ptr", 0)
     Return True
 EndFunc
 
-
-; ======================================================================
-;  FILE HELPERS, RECENT FILES / FOLDERS, RESUME THEO TUNG FILE NGHE
-; ======================================================================
 Func _RF_Read($sFile)
     Local $aEmpty[0]
     If Not FileExists($sFile) Then Return $aEmpty
@@ -10690,7 +10665,6 @@ Func _Recent_Key($sLine)
     Return StringLower($sLine)
 EndFunc
 
-; Dua mot muc len dau danh sach (bo muc trung), toi da $RECENT_MAX muc
 Func _Recent_Push($sFile, $sEntry)
     Local $a = _RF_Read($sFile)
     Local $sKey = _Recent_Key($sEntry)
@@ -10724,7 +10698,6 @@ Func _Recent_FolderLast($sFolder)
     Return ""
 EndFunc
 
-; $sLast = bai dang nghe trong thu muc (de lan sau mo lai nghe tiep dung bai do)
 Func _Recent_AddFolder($sFolder, $sLast = "")
     If $sFolder = "" Then Return
     If $sLast = "" Then $sLast = _Recent_FolderLast($sFolder)
@@ -10744,7 +10717,6 @@ Func _Recent_RemoveAt($sFile, $iIndex)
     _RF_Write($sFile, $aNew)
 EndFunc
 
-; Mot lan duy nhat: chuyen cac bai nghe cuc bo cu trong Watch History sang Recent Files
 Func _Recent_MigrateHistory()
     If IniRead($CONFIG_FILE, "Settings", "RecentMigrated", "0") = "1" Then Return
     IniWrite($CONFIG_FILE, "Settings", "RecentMigrated", "1")
@@ -10771,7 +10743,6 @@ Func _Recent_MigrateHistory()
     Next
 EndFunc
 
-; ---------- Resume theo tung file ----------
 Func _LocalPos_Get($sPath)
     If $sPath = "" Then Return 0
     Local $a = _RF_Read($LOCAL_POSITIONS_FILE)
@@ -10819,7 +10790,6 @@ Func _LocalPos_Clear($sPath)
     _LocalPos_Write($sPath, 0, 0, True)
 EndFunc
 
-; ---------- Cua so Recent Files / Recent Folders ----------
 Func _ShowRecentFiles()
     _ShowRecentList(False)
 EndFunc
@@ -10864,20 +10834,19 @@ Func _Recent_Fill($idList, $sFile, $bFolders)
     Return $a
 EndFunc
 
-; Tra ve False neu muc khong con ton tai
 Func _Recent_Play($sEntry, $bFolder)
     If $bFolder Then
         Local $iBar = StringInStr($sEntry, "|")
         Local $sFolder = ($iBar > 0) ? StringLeft($sEntry, $iBar - 1) : $sEntry
         Local $sLast = ($iBar > 0) ? StringMid($sEntry, $iBar + 1) : ""
         If Not FileExists($sFolder) Then
-            MsgBox(48, _T("Error"), _T("This folder no longer exists."))
+            _MsgLog(48, _T("Error"), _T("This folder no longer exists."))
             Return False
         EndIf
         _OpenAudioFolder($sFolder, $sLast)
     Else
         If Not FileExists($sEntry) Then
-            MsgBox(48, _T("Error"), _T("This file no longer exists."))
+            _MsgLog(48, _T("Error"), _T("This file no longer exists."))
             Return False
         EndIf
         _PlayLocalAudioFile($sEntry)
@@ -10978,9 +10947,6 @@ Func _ShowRecentList($bFolders)
     WEnd
 EndFunc
 
-; ======================================================================
-;  EQUALIZER TUY CHINH (preamp + 10 bang tan), dung chung cho Radio Player va Player
-; ======================================================================
 Func _EQ_LoadCustom()
     Local $a = StringSplit(IniRead($CONFIG_FILE, "Settings", "EqualizerCustom", ""), "|", 2)
     If UBound($a) = 11 Then
@@ -11000,7 +10966,6 @@ Func _EQ_SaveCustom()
     IniWrite($CONFIG_FILE, "Settings", "EqualizerPreset", String($g_iEqPreset))
 EndFunc
 
-; Doc cac gia tri cua mot preset co san cua libvlc vao $g_fEqPreamp / $g_aEqBands (de thanh truot hien dung)
 Func _EQ_LoadPreset($iPreset)
     If Not _VLC_Direct_Init() Then Return False
     Local $aEq = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_audio_equalizer_new_from_preset", "uint", $iPreset)
@@ -11036,7 +11001,7 @@ Func _ShowEqualizerDialog($hParent = 0)
     If Not _VLC_Direct_Init() Then Return
     Local $iOldPreset = $g_iEqPreset, $fOldPre = $g_fEqPreamp
     Local $aOldBands = $g_aEqBands
-    If $g_iEqPreset >= 0 Then _EQ_LoadPreset($g_iEqPreset) ; sliders show the preset's curve
+    If $g_iEqPreset >= 0 Then _EQ_LoadPreset($g_iEqPreset)
 
     Local $hGui = GUICreate(_T("Equalizer"), 450, 560, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP), -1, IsHWnd($hParent) ? $hParent : 0)
     GUISetBkColor($COLOR_BLUE)
@@ -11047,7 +11012,6 @@ Func _ShowEqualizerDialog($hParent = 0)
     Local $iCustomIdx = 19
     _GUICtrlComboBox_SetCurSel($cboPreset, ($g_iEqPreset = -2) ? $iCustomIdx : $g_iEqPreset + 1)
 
-    ; slider 0 = preamp, 1..10 = bands
     Local $aLbl[11], $aSld[11], $aVal[11], $aLast[11]
     For $k = 0 To 10
         Local $iY = 50 + $k * 36
@@ -11055,8 +11019,8 @@ Func _ShowEqualizerDialog($hParent = 0)
         GUICtrlSetColor(-1, 0xFFFFFF)
         $aSld[$k] = GUICtrlCreateSlider(105, $iY, 260, 30, BitOR(0x0001, $WS_TABSTOP))
         GUICtrlSetLimit($aSld[$k], 20, -20)
-        GUICtrlSendMsg($aSld[$k], 0x0417, 0, 1) ; TBM_SETLINESIZE
-        GUICtrlSendMsg($aSld[$k], 0x0415, 0, 5) ; TBM_SETPAGESIZE
+        GUICtrlSendMsg($aSld[$k], 0x0417, 0, 1)
+        GUICtrlSendMsg($aSld[$k], 0x0415, 0, 5)
         Local $fV = ($k = 0) ? $g_fEqPreamp : $g_aEqBands[$k - 1]
         GUICtrlSetData($aSld[$k], Round($fV))
         $aLast[$k] = Round($fV)
@@ -11128,7 +11092,6 @@ Func _ShowEqualizerDialog($hParent = 0)
                 _VLC_ApplyEqualizer()
         EndSwitch
 
-        ; sliders: apply while the user moves them
         $bChanged = False
         For $k = 0 To 10
             $iNow = GUICtrlRead($aSld[$k])
@@ -11144,7 +11107,6 @@ Func _ShowEqualizerDialog($hParent = 0)
             EndIf
         Next
         If $bChanged Then
-            ; the curve no longer matches a preset: make sure the other (unchanged) sliders are kept as they are
             For $k = 0 To 10
                 If $k = 0 Then
                     $g_fEqPreamp = $aLast[0]
@@ -11160,9 +11122,6 @@ Func _ShowEqualizerDialog($hParent = 0)
     WEnd
 EndFunc
 
-; ======================================================================
-;  RADIO PLAYER (danh ba dai radio radio-browser.info: moi quoc gia / ngon ngu)
-; ======================================================================
 Func _Json_Unescape($s)
     If StringInStr($s, "\") = 0 Then Return $s
     Local $sOut = "", $n = StringLen($s), $i = 1, $c, $d, $iCode
@@ -11203,10 +11162,9 @@ Func _Json_Num($sObj, $sKey)
 EndFunc
 
 Func _Radio_ComErr($oErr)
-    ; chi de tranh script bi dung khi WinHttp gap loi ket noi
+    _AppLog("COM", "line " & $oErr.scriptline & ": 0x" & Hex($oErr.number) & " " & $oErr.windescription)
 EndFunc
 
-; Tra ve noi dung (UTF-8) hoac "" neu khong ket noi duoc may chu nao
 Func _Radio_Get($sPath)
     Local $aServers[6] = [$g_sRadioServer, "all.api.radio-browser.info", "de1.api.radio-browser.info", "de2.api.radio-browser.info", "fi1.api.radio-browser.info", "nl1.api.radio-browser.info"]
     Local $sCustom = IniRead($CONFIG_FILE, "Settings", "RadioServer", "")
@@ -11233,8 +11191,71 @@ Func _Radio_Get($sPath)
     Return ""
 EndFunc
 
-; $sKind = "countries" | "languages"  ->  mang [n][3] (ten, ma, so dai), sap xep theo ten; 0 neu loi
+Func _Radio_CountryNames()
+    Local $s = ""
+    $s &= "AD=Andorra|AE=United Arab Emirates|AF=Afghanistan|AG=Antigua and Barbuda|AI=Anguilla|AL=Albania|AM=Armenia|AO=Angola|AQ=Antarctica|AR=Argentina|AS=American Samoa|AT=Austria|AU=Australia|AW=Aruba|AX=Aland Islands|AZ=Azerbaijan|BA=Bosnia and Herzegovina|BB=Barbados|BD=Bangladesh|BE=Belgium|BF=Burkina Faso|BG=Bulgaria|BH=Bahrain|BI=Burundi|BJ=Benin|BL=Saint Barthelemy|BM=Bermuda|BN=Brunei|BO=Bolivia|BQ=Bonaire, Sint Eustatius and Saba|BR=Brazil|BS=Bahamas|BT=Bhutan|BV=Bouvet Island|BW=Botswana|BY=Belarus|BZ=Belize|CA=Canada|CC=Cocos Islands|CD=DR Congo|CF=Central African Republic|CG=Republic of the Congo|CH=Switzerland|CI=Cote d'Ivoire|CK=Cook Islands|CL=Chile|CM=Cameroon|CN=China|CO=Colombia|CR=Costa Rica|CU=Cuba|CV=Cabo Verde|CW=Curacao|CX=Christmas Island|CY=Cyprus|CZ=Czechia|DE=Germany|DJ=Djibouti|DK=Denmark|DM=Dominica|DO=Dominican Republic|DZ=Algeria|EC=Ecuador|EE=Estonia|EG=Egypt|EH=Western Sahara|ER=Eritrea|ES=Spain|ET=Ethiopia|FI=Finland|FJ=Fiji|FK=Falkland Islands|FM=Micronesia|FO=Faroe Islands|FR=France|GA=Gabon|GB=United Kingdom|GD=Grenada|GE=Georgia|GF=French Guiana|GG=Guernsey|GH=Ghana|GI=Gibraltar|GL=Greenland|GM=Gambia|GN=Guinea|GP=Guadeloupe|GQ=Equatorial Guinea|GR=Greece|GS=South Georgia and the South Sandwich Islands|GT=Guatemala|GU=Guam|GW=Guinea-Bissau|GY=Guyana|HK=Hong Kong|HM=Heard Island and McDonald Islands|HN=Honduras|HR=Croatia|HT=Haiti|HU=Hungary|ID=Indonesia|IE=Ireland|IL=Israel|IM=Isle of Man|IN=India|IO=British Indian Ocean Territory|IQ=Iraq|IR=Iran|IS=Iceland|IT=Italy|JE=Jersey|JM=Jamaica|JO=Jordan|JP=Japan|KE=Kenya|KG=Kyrgyzstan|KH=Cambodia|KI=Kiribati|KM=Comoros|KN=Saint Kitts and Nevis|KP=North Korea|KR=South Korea|KW=Kuwait|KY=Cayman Islands|KZ=Kazakhstan|LA=Laos|LB=Lebanon|LC=Saint Lucia|LI=Liechtenstein|LK=Sri Lanka|LR=Liberia|LS=Lesotho|LT=Lithuania|LU=Luxembourg|LV=Latvia|LY=Libya|MA=Morocco|MC=Monaco|MD=Moldova|ME=Montenegro|MF=Saint Martin|MG=Madagascar|MH=Marshall Islands|MK=North Macedonia|ML=Mali|MM=Myanmar|MN=Mongolia|MO=Macao|MP=Northern Mariana Islands|MQ=Martinique|MR=Mauritania|MS=Montserrat|MT=Malta|MU=Mauritius|MV=Maldives|MW=Malawi|MX=Mexico|MY=Malaysia|MZ=Mozambique|NA=Namibia|NC=New Caledonia|NE=Niger|NF=Norfolk Island|NG=Nigeria|NI=Nicaragua|NL=Netherlands|NO=Norway|NP=Nepal|NR=Nauru|NU=Niue|NZ=New Zealand|OM=Oman|PA=Panama|PE=Peru|PF=French Polynesia|PG=Papua New Guinea|PH=Philippines|PK=Pakistan|PL=Poland|PM=Saint Pierre and Miquelon|PN=Pitcairn Islands|PR=Puerto Rico|PS=Palestine|PT=Portugal|PW=Palau|"
+    $s &= "PY=Paraguay|QA=Qatar|RE=Reunion|RO=Romania|RS=Serbia|RU=Russia|RW=Rwanda|SA=Saudi Arabia|SB=Solomon Islands|SC=Seychelles|SD=Sudan|SE=Sweden|SG=Singapore|SH=Saint Helena, Ascension and Tristan da Cunha|SI=Slovenia|SJ=Svalbard and Jan Mayen|SK=Slovakia|SL=Sierra Leone|SM=San Marino|SN=Senegal|SO=Somalia|SR=Suriname|SS=South Sudan|ST=Sao Tome and Principe|SV=El Salvador|SX=Sint Maarten|SY=Syria|SZ=Eswatini|TC=Turks and Caicos Islands|TD=Chad|TF=French Southern Territories|TG=Togo|TH=Thailand|TJ=Tajikistan|TK=Tokelau|TL=Timor-Leste|TM=Turkmenistan|TN=Tunisia|TO=Tonga|TR=Turkiye|TT=Trinidad and Tobago|TV=Tuvalu|TW=Taiwan|TZ=Tanzania|UA=Ukraine|UG=Uganda|UM=United States Minor Outlying Islands|US=United States|UY=Uruguay|UZ=Uzbekistan|VA=Vatican City|VC=Saint Vincent and the Grenadines|VE=Venezuela|VG=British Virgin Islands|VI=US Virgin Islands|VN=Vietnam|VU=Vanuatu|WF=Wallis and Futuna|WS=Samoa|XK=Kosovo|YE=Yemen|YT=Mayotte|ZA=South Africa|ZM=Zambia|ZW=Zimbabwe|"
+    Local $o = ObjCreate("Scripting.Dictionary")
+    If Not IsObj($o) Then Return 0
+    Local $a = StringSplit($s, "|", 2), $p
+    For $i = 0 To UBound($a) - 1
+        $p = StringInStr($a[$i], "=")
+        If $p > 1 Then $o.Item(StringLeft($a[$i], $p - 1)) = StringMid($a[$i], $p + 1)
+    Next
+    Return $o
+EndFunc
+
+Func _Radio_LoadCountries()
+    ; Group by country code (/json/countrycodes) so that stations whose country name is empty or spelled differently are not lost.
+    Local $sCodes = _Radio_Get("/json/countrycodes?hidebroken=true")
+    If $sCodes = "" Then Return 0
+    Local $aCode = StringRegExp($sCodes, '\{[^{}]*\}', 3)
+    If @error Then Return 0
+    Local $oStd = _Radio_CountryNames()
+    Local $oApi = ObjCreate("Scripting.Dictionary")
+    Local $sApi = _Radio_Get("/json/countries?hidebroken=true&order=stationcount&reverse=true")
+    If $sApi <> "" And IsObj($oApi) Then
+        Local $aApi = StringRegExp($sApi, '\{[^{}]*\}', 3)
+        If Not @error Then
+            Local $sK, $sV
+            For $i = 0 To UBound($aApi) - 1
+                $sK = StringUpper(_Json_Str($aApi[$i], "iso_3166_1"))
+                $sV = StringStripWS(StringReplace(_Json_Str($aApi[$i], "name"), "|", "/"), 7)
+                If $sK <> "" And $sV <> "" Then
+                    If Not $oApi.Exists($sK) Then $oApi.Item($sK) = $sV
+                EndIf
+            Next
+        EndIf
+    EndIf
+    Local $aOut[UBound($aCode)][3], $n = 0, $sCode, $sName, $iCnt
+    For $i = 0 To UBound($aCode) - 1
+        $sCode = StringUpper(StringStripWS(_Json_Str($aCode[$i], "name"), 3))
+        $iCnt = _Json_Num($aCode[$i], "stationcount")
+        If $iCnt <= 0 Or StringLen($sCode) <> 2 Then ContinueLoop
+        $sName = ""
+        If IsObj($oStd) Then
+            If $oStd.Exists($sCode) Then $sName = $oStd.Item($sCode)
+        EndIf
+        If $sName = "" And IsObj($oApi) Then
+            If $oApi.Exists($sCode) Then $sName = $oApi.Item($sCode)
+        EndIf
+        If $sName = "" Then $sName = $sCode
+        $aOut[$n][0] = $sName
+        $aOut[$n][1] = $sCode
+        $aOut[$n][2] = $iCnt
+        $n += 1
+    Next
+    If $n = 0 Then Return 0
+    ReDim $aOut[$n][3]
+    _ArraySort($aOut, 0, 0, 0, 0)
+    Return $aOut
+EndFunc
+
 Func _Radio_LoadList($sKind)
+    If $sKind = "countries" Then
+        Local $aCountries = _Radio_LoadCountries()
+        If IsArray($aCountries) Then Return $aCountries
+    EndIf
     Local $sJson = _Radio_Get("/json/" & $sKind & "?hidebroken=true&order=name")
     If $sJson = "" Then Return 0
     Local $aObj = StringRegExp($sJson, '\{[^{}]*\}', 3)
@@ -11262,7 +11283,6 @@ Func _Radio_LoadList($sKind)
     Return $aOut
 EndFunc
 
-; Tra ve mang [n][5] (ten, url, codec, bitrate, tags) hoac 0 neu loi, 1x1 trong neu khong co dai nao
 Func _Radio_SearchStations($sKind, $sCode, $sName)
     Local $sPath = "/json/stations/search?hidebroken=true&order=votes&reverse=true&limit=500"
     If $sKind = "countries" Then
@@ -11315,14 +11335,13 @@ Func _Radio_Loading($sText)
     Return $h
 EndFunc
 
-; Nghe thong tin bai dang phat (ICY NowPlaying) tu libvlc
 Func _VLC_GetNowPlaying()
     If Not $oVLC_Player Or $hVLC_Dll = -1 Then Return ""
     Local $aM = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_media_player_get_media", "ptr", $oVLC_Player)
     If @error Or Not IsArray($aM) Or Not $aM[0] Then Return ""
     Local $pMedia = $aM[0]
     Local $sOut = ""
-    Local $aT = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_media_get_meta", "ptr", $pMedia, "int", 12) ; libvlc_meta_NowPlaying
+    Local $aT = DllCall($hVLC_Dll, "ptr:cdecl", "libvlc_media_get_meta", "ptr", $pMedia, "int", 12)
     If Not @error And IsArray($aT) And $aT[0] Then
         Local $aLen = DllCall("kernel32.dll", "int", "lstrlenA", "ptr", $aT[0])
         If Not @error And IsArray($aLen) And $aLen[0] > 0 And $aLen[0] < 4096 Then
@@ -11337,7 +11356,7 @@ EndFunc
 
 Func _ShowRadioPlayer()
     If Not _VLC_Direct_Init() Then
-        MsgBox(16, _T("Error"), _T("Could not initialize libvlc.dll. Please ensure VLC DLLs are present in the lib folder."))
+        _MsgLog(16, _T("Error"), _T("Could not initialize libvlc.dll. Please ensure VLC DLLs are present in the lib folder."))
         Return
     EndIf
     Local $aSel, $sRes
@@ -11362,14 +11381,13 @@ Func _Radio_FillSource($idList, ByRef $aData, ByRef $aShown, $sFilter)
         $aFix[$k] = $i
         $s &= $aData[$i][0] & " (" & _TF("{1} stations", $aData[$i][2]) & ")|"
     Next
-    $aFix[0] = $k ; element 0 = count, items are $aFix[1..count] (indexes into $aData)
+    $aFix[0] = $k
     ReDim $aFix[$k + 1]
     $aShown = $aFix
     GUICtrlSetData($idList, "")
     If $s <> "" Then GUICtrlSetData($idList, StringTrimRight($s, 1))
 EndFunc
 
-; Cua so chon quoc gia / ngon ngu. Tra ve [loai, ma, ten] hoac 0 neu nhan Cancel
 Func _Radio_ChooseSource()
     Local $sKind = IniRead($CONFIG_FILE, "Settings", "RadioKind", "countries")
     If $sKind <> "languages" Then $sKind = "countries"
@@ -11386,7 +11404,7 @@ Func _Radio_ChooseSource()
     EndIf
     GUIDelete($hLoad)
     If Not IsArray($aData) Then
-        MsgBox(48, _T("Radio Player"), _T("Cannot load the list of radio stations. Please check your internet connection."))
+        _MsgLog(48, _T("Radio Player"), _T("Cannot load the list of radio stations. Please check your internet connection."))
         Return 0
     EndIf
 
@@ -11413,7 +11431,6 @@ Func _Radio_ChooseSource()
 
     Local $aShown[1]
     _Radio_FillSource($lst, $aData, $aShown, "")
-    ; preselect the last used entry
     Local $iPre = 0
     For $i = 1 To $aShown[0]
         If $aData[$aShown[$i]][1] = $sLastCode Then
@@ -11455,7 +11472,7 @@ Func _Radio_ChooseSource()
                 GUIDelete($hLoad)
                 GUISwitch($hGui)
                 If Not IsArray($aData) Then
-                    MsgBox(48, _T("Radio Player"), _T("Cannot load the list of radio stations. Please check your internet connection."))
+                    _MsgLog(48, _T("Radio Player"), _T("Cannot load the list of radio stations. Please check your internet connection."))
                     $sKind = ($sKind = "countries") ? "languages" : "countries"
                     _GUICtrlComboBox_SetCurSel($cboKind, ($sKind = "countries") ? 0 : 1)
                     $aData = ($sKind = "countries") ? $g_aRadioCountries : $g_aRadioLanguages
@@ -11490,8 +11507,6 @@ Func _Radio_ChooseSource()
     WEnd
 EndFunc
 
-; Safety net: if libvlc still managed to open its own video window (title "VLC (...output)") in THIS process,
-; hide it and give the keyboard focus back to the radio window, so volume keys / slider keep working.
 Func _Radio_HideVoutWindow($hGui)
     Local $aWin = WinList("[REGEXPTITLE:^VLC \(.*\)$]")
     If Not IsArray($aWin) Then Return
@@ -11513,11 +11528,8 @@ Func _Radio_SetVolumeUI($idSlider, $iVol)
     If $idSlider <> 0 Then GUICtrlSetData($idSlider, $iVol)
 EndFunc
 
-; Cua so danh sach dai: tim kiem, phat (Enter), dung, ghi am, yeu thich, chep lien ket, am luong, pan, equalizer, hen gio ngu.
-; $bFavMode = True: cua so "Favorite Stations" (danh sach la cac dai yeu thich, khong co o tim kiem va nut doi quoc gia).
-; Tra ve "CHANGE" neu nguoi dung muon chon quoc gia/ngon ngu khac, "" neu dong.
 Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
-    Local Const $NONE = -9999 ; id of a control that does not exist in this mode (never equals a real message)
+    Local Const $NONE = -9999
     Local $hGui = GUICreate($bFavMode ? $sName : _TF("Radio - {1}", $sName), 480, 640)
     GUISetBkColor($COLOR_BLUE)
     Local $inpSearch = $NONE, $btnSearch = $NONE, $btnFav = $NONE, $btnRemove = $NONE, $btnClearFav = $NONE, $btnChange = $NONE
@@ -11541,7 +11553,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
     Local $lblRec = GUICtrlCreateLabel("", 10, 376, 460, 20, $SS_NOPREFIX)
     GUICtrlSetColor(-1, 0xFF9090)
 
-    ; manual volume slider (Left/Right = 5, Page Up/Down = 10). The label before it names the slider for screen readers.
     GUICtrlCreateLabel(_T("Volume:"), 10, 414, 70, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
     Local $sldVol = GUICtrlCreateSlider(85, 408, 385, 30, BitOR(0x0001, $WS_TABSTOP))
@@ -11597,9 +11608,8 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
     _Radio_ApplyAccel($hGui, $aAcc, $nAcc, False, $hDummyPgUp, $hDummyPgDn)
     Local $bPagingOn = False, $bWantPaging = False
 
-    Local $aSt = 0 ; stations [n][5]
+    Local $aSt = 0
     Local $iCount = 0, $iPlaying = -1, $iPlayState = 0, $hPollTimer = TimerInit(), $hNowTimer = TimerInit(), $hRecTimer = TimerInit()
-    ; $iPlayState: 0 = stopped, 1 = connecting, 2 = playing, 3 = connection lost, waiting before the next reconnect attempt
     Local $sPlayName = "", $sPlayUrl = "", $iRetry = 0, $iRetryDelay = 0, $iMaxRetry = 12, $hRetryTimer = 0, $hBufTimer = 0
     Local $bReconnecting = False, $bSwitching = False, $bQuiet = False, $bDropped = False
     Local $sLastNow = "", $iLastVol = $g_iAppVolume
@@ -11629,7 +11639,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
     EndIf
 
     While 1
-        ; first load (most popular stations) and every new search
         If $bDoSearch Then
             $bDoSearch = False
             $sTerm = StringStripWS(GUICtrlRead($inpSearch), 3)
@@ -11638,7 +11647,7 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             GUIDelete($hLoad)
             GUISwitch($hGui)
             If Not IsArray($aTmp) Then
-                MsgBox(48, _T("Radio Player"), _T("Cannot load the list of radio stations. Please check your internet connection."))
+                _MsgLog(48, _T("Radio Player"), _T("Cannot load the list of radio stations. Please check your internet connection."))
             ElseIf $aTmp[0][0] = "" Then
                 $aSt = 0
                 $iCount = 0
@@ -11668,7 +11677,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             EndIf
         EndIf
 
-        ; Page Up / Page Down while listening: previous / next station (wraps around), played at once
         If $nMsg = $hDummyPgUp Or $nMsg = $hDummyPgDn Then
             If $iCount > 1 Then
                 $iTarget = $iPlaying
@@ -11733,7 +11741,7 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                     GUICtrlSetData($lblNow, "")
                     GUICtrlSetData($lblStatus, _TF("Connecting to {1}...", $sPlayName))
                     If $bQuiet Then
-                        _NVDA_Speak($sPlayName) ; Page Up / Page Down: just say the name of the new station
+                        _NVDA_Speak($sPlayName)
                     Else
                         _NVDA_Speak(_TF("Connecting to {1}...", $sPlayName))
                     EndIf
@@ -11768,7 +11776,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                         _NVDA_Speak(_TF("Recording saved: {1}", _Radio_FileName($sRecFile)))
                     EndIf
                 Else
-                    ; record the station that is playing; when nothing is playing, the one selected in the list
                     $sRecName = ""
                     $sRecUrl = ""
                     If $iPlayState > 0 And $sPlayUrl <> "" Then
@@ -11798,7 +11805,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                 EndIf
 
             Case $btnFav
-                ; add the station selected in the list (or the one playing) to the favorites
                 $iSel = _GUICtrlListBox_GetCurSel($lst)
                 If $iSel < 0 Or $iSel >= $iCount Then $iSel = $iPlaying
                 If $iSel >= 0 And $iSel < $iCount Then
@@ -11879,7 +11885,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                 EndIf
         EndSwitch
 
-        ; slider moved by the user
         $iV = GUICtrlRead($sldVol)
         If $iV <> $iLastVol Then
             $iLastVol = $iV
@@ -11887,7 +11892,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             _VLC_Direct_SetVolume($iV)
         EndIf
 
-        ; playback state / reconnect / now playing (twice a second)
         If $iPlayState > 0 And TimerDiff($hPollTimer) >= 500 Then
             $hPollTimer = TimerInit()
             _Radio_HideVoutWindow($hGui)
@@ -11895,7 +11899,7 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             _VLC_StereoMode_Retry()
             If $g_iPanStep <> 0 Or $g_bAutoPan Or _StereoModeUsesSession() Then _Pan_Sync()
             Switch $iPlayState
-                Case 1 ; connecting (or reconnecting)
+                Case 1
                     If $iState = 3 Then
                         $iPlayState = 2
                         $hBufTimer = 0
@@ -11912,7 +11916,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                     ElseIf $iState = 7 Or ($iState >= 5 And TimerDiff($iPlayStart) > 4000) Or TimerDiff($iPlayStart) > 30000 Then
                         _VLC_Direct_Stop()
                         If $bReconnecting And $iRetry < $iMaxRetry Then
-                            ; this reconnect attempt failed: wait a little longer, then try again
                             $iPlayState = 3
                             $iRetryDelay = 2000 * $iRetry
                             If $iRetryDelay > 10000 Then $iRetryDelay = 10000
@@ -11930,13 +11933,13 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                         EndIf
                     EndIf
 
-                Case 2 ; playing: watch for a dropped connection
+                Case 2
                     $bDropped = False
                     If $iState = 7 Or $iState = 6 Or $iState = 5 Then
                         $bDropped = True
                     ElseIf $iState = 2 Then
                         If $hBufTimer = 0 Then $hBufTimer = TimerInit()
-                        If TimerDiff($hBufTimer) > 20000 Then $bDropped = True ; buffering for too long = network is gone
+                        If TimerDiff($hBufTimer) > 20000 Then $bDropped = True
                     Else
                         $hBufTimer = 0
                     EndIf
@@ -11959,7 +11962,7 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
                         EndIf
                     EndIf
 
-                Case 3 ; waiting, then reconnect
+                Case 3
                     If TimerDiff($hRetryTimer) >= $iRetryDelay Then
                         $iRetry += 1
                         $bReconnecting = True
@@ -11973,7 +11976,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             EndSwitch
         EndIf
 
-        ; the recording ended by itself (automatic stop time reached, the station ended the stream)
         If TimerDiff($hRecTimer) >= 1000 Then
             $hRecTimer = TimerInit()
             If $g_iRecConvN > 0 Then _RadioRec_ConvPoll($lblRec)
@@ -11995,10 +11997,9 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             EndIf
         EndIf
 
-        _SleepTimer_Tick() ; sleep timer (with the optional fade-out) also works in the radio
+        _SleepTimer_Tick()
         If $g_bAutoPan Then _AutoPan_Tick(_VLC_Direct_GetState())
 
-        ; Page Up / Page Down switch stations only while a station is playing or connecting
         $bWantPaging = ($iPlayState > 0)
         If $bWantPaging <> $bPagingOn Then
             $bPagingOn = $bWantPaging
@@ -12008,11 +12009,6 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
     WEnd
 EndFunc
 
-; ======================================================================
-;  PHIM TAT TUY CHINH (Settings > Shortcuts)
-;  Moi hanh dong co mot ID, phim mac dinh va phim hien tai (luu trong settings.ini muc [Hotkeys]).
-;  Gia tri "none" = tat phim. Bang phim tat cua cua so duoc ghep tu danh sach nay.
-; ======================================================================
 Func _HK_Reg($sId, $sScope, $sDefault, $sLabel, $sTextKey = "")
     Local $i = $g_iHKCount
     $g_aHK[$i][0] = $sId
@@ -12054,7 +12050,6 @@ Func _HK_IsCustom($sId)
     Return ($g_aHK[$i][3] <> $g_aHK[$i][2])
 EndFunc
 
-; Ghep bang phim tat: cac phim co dinh $aFixed + cac phim tuy chinh cua $sScope
 Func _HK_BuildTable($sScope, $aFixed)
     Local $iFixed = UBound($aFixed)
     Local $aOut[$g_iHKCount + $iFixed][2], $n = 0
@@ -12074,7 +12069,6 @@ Func _HK_BuildTable($sScope, $aFixed)
     Return $aOut
 EndFunc
 
-; Ten phim de doc: "^+t" -> "Ctrl+Shift+T"
 Func _HK_Display($sKey)
     If $sKey = "" Or $sKey = "none" Then Return _T("None")
     Local $s = "", $c
@@ -12120,7 +12114,6 @@ Func _HK_Display($sKey)
     Return $s & StringUpper($sKey)
 EndFunc
 
-; Thay phan "(Alt+D)" o cuoi mot dong chu bang phim hien tai (chi khi phim da bi doi)
 Func _HK_FixText($sText, $sId)
     If Not _HK_IsCustom($sId) Then Return $sText
     Local $sKey = _HK_Key($sId)
@@ -12129,13 +12122,11 @@ Func _HK_FixText($sText, $sId)
     Return $sBase & " (" & _HK_Display($sKey) & ")"
 EndFunc
 
-; Ten hanh dong de hien trong danh sach
 Func _HK_ActionLabel($i)
     If $g_aHK[$i][7] <> "" Then Return StringRegExpReplace(_T($g_aHK[$i][7]), "\s*\([^()]*\)\s*$", "")
     Return _T($g_aHK[$i][4])
 EndFunc
 
-; Dong tro giup trong player: thay phan phim phia truoc dau ": " neu co phim bi doi
 Func _HKL($sLineKey, $sIds)
     Local $s = _T($sLineKey)
     Local $aIds = StringSplit($sIds, "|", 2)
@@ -12156,7 +12147,6 @@ Func _HKL($sLineKey, $sIds)
     Return $sKeys & StringMid($s, $iPos)
 EndFunc
 
-; Cap nhat bang phim tat va chu tren cac nut cua cua so chinh
 Func _HK_ApplyMain()
     If Not IsHWnd($mainform) Then Return
     Local $a = _HK_BuildTable("main", $g_aHKFixedMain)
@@ -12178,7 +12168,6 @@ Func _HK_IsReserved($sScope, $sKey)
     Return False
 EndFunc
 
-; ---------- Ban lam viec cua tab Shortcuts trong Settings ----------
 Func _HK_WorkInit()
     For $i = 0 To $g_iHKCount - 1
         $g_aHKWork[$i] = $g_aHK[$i][3]
@@ -12197,7 +12186,6 @@ Func _HK_CommitWork()
     _HK_ApplyMain()
 EndFunc
 
-; Dien danh sach phim tat cua pham vi $iScope (0 = cua so chinh, 1 = player) vao listbox
 Func _HK_FillList($idList, $iScope, $iSel = 0)
     Local $sScope = ($iScope = 1) ? "player" : "main"
     Local $s = "", $n = 0
@@ -12215,11 +12203,10 @@ Func _HK_FillList($idList, $iScope, $iSel = 0)
     _GUICtrlListBox_SetCurSel($idList, $iSel)
 EndFunc
 
-; Gan phim moi cho mot hanh dong (tren ban lam viec); hoi neu trung voi hanh dong khac
 Func _HK_TryAssign($iIdx, $sNew, $hParent)
     Local $sScope = $g_aHK[$iIdx][1]
     If $sNew <> "none" And _HK_IsReserved($sScope, $sNew) Then
-        MsgBox(48, _T("Shortcuts"), _TF("The shortcut {1} is reserved and cannot be used.", _HK_Display($sNew)), 0, $hParent)
+        _MsgLog(48, _T("Shortcuts"), _TF("The shortcut {1} is reserved and cannot be used.", _HK_Display($sNew)), 0, $hParent)
         Return False
     EndIf
     If $sNew <> "none" Then
@@ -12235,7 +12222,6 @@ Func _HK_TryAssign($iIdx, $sNew, $hParent)
     Return True
 EndFunc
 
-; ---------- Bat phim khi nguoi dung nhan to hop phim ----------
 Func _HK_VkDown($vk)
     Local $a = DllCall("user32.dll", "short", "GetAsyncKeyState", "int", $vk)
     If @error Or Not IsArray($a) Then Return False
@@ -12312,7 +12298,6 @@ Func _HK_VkToToken($vk)
     Return ""
 EndFunc
 
-; Mo hop thoi nho "Bam to hop phim..."; tra ve chuoi phim (vd "^+t") hoac "" neu huy (Esc)
 Func _HK_Capture($hParent)
     Local $hGui = GUICreate(_T("Press a shortcut"), 380, 120, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP), $WS_EX_TOPMOST, $hParent)
     GUISetBkColor($COLOR_BLUE)
@@ -12321,7 +12306,7 @@ Func _HK_Capture($hParent)
     GUISetState(@SW_SHOW, $hGui)
     _NVDA_Speak(_T("Press the key combination you want to use now. Press Esc to cancel."))
     Local $iT = TimerInit()
-    While _HK_PressedKey() <> 0 And TimerDiff($iT) < 3000 ; wait until the key that opened this box is released
+    While _HK_PressedKey() <> 0 And TimerDiff($iT) < 3000
         GUIGetMsg()
         Sleep(20)
     WEnd
@@ -12352,7 +12337,6 @@ Func _HK_Compose($bCtrl, $bAlt, $bShift, $sTok)
     Return ($bCtrl ? "^" : "") & ($bAlt ? "!" : "") & ($bShift ? "+" : "") & $sTok
 EndFunc
 
-; Bang cac phim chon thu cong: [n][2] = (ten hien thi, token)
 Func _HK_KeyTable()
     Local $aT[120][2], $n = 0
     For $c = 65 To 90
@@ -12388,7 +12372,6 @@ Func _HK_KeyTable()
     Return $aT
 EndFunc
 
-; Hop thoai doi phim cho mot hanh dong. Tra ve chuoi phim moi, "none" (go bo) hoac "" (huy)
 Func _HK_EditDialog($iIdx, $hParent)
     Local $aKeys = _HK_KeyTable()
     Local $sCur = $g_aHKWork[$iIdx]
@@ -12416,7 +12399,6 @@ Func _HK_EditDialog($iIdx, $hParent)
         $sKeyList &= $aKeys[$i][0] & "|"
     Next
     GUICtrlSetData($cboKey, StringTrimRight($sKeyList, 1))
-    ; preselect from the current shortcut
     Local $sRest = ($sCur = "none") ? "" : $sCur
     While StringLen($sRest) > 1 And StringInStr("^!+", StringLeft($sRest, 1))
         Switch StringLeft($sRest, 1)
@@ -12556,12 +12538,11 @@ Func _HK_Init()
     _HK_Reg("main_settings", "main", "^+s", "", "Settings... (Ctrl+Shift+S)")
     _HK_Reg("main_readme", "main", "{F1}", "", "Readme... (F1)")
     _HK_Reg("main_changelog", "main", "{F2}", "View changelog", "")
-    _HK_Reg("main_update_app", "main", "^+u", "Check for updates", "")
-    _HK_Reg("main_update_ytdlp", "main", "^+y", "Check for yt-dlp updates", "")
+    _HK_Reg("main_update_app", "main", "^+u", "Check application updates", "")
+    _HK_Reg("main_update_ytdlp", "main", "^+y", "Check YouTube components updates", "")
     _HK_Reg("main_exit", "main", "^w", "Exit the application", "")
 EndFunc
 
-; Gan ID dummy cua player (tao lai moi lan mo cua so player)
 Func _HK_SetPlayerHandles()
     _HK_SetHandle("play_pause", $hDummySpace)
     _HK_SetHandle("seek_back", $hDummyLeft)
@@ -12637,41 +12618,34 @@ EndFunc
 Func _IsUrlMatchTab($sUrl, $iTab)
     Local $sPattern = ""
     Switch $iTab
-        Case 0 ; YouTube
+        Case 0
             Return StringInStr($sUrl, "youtube.com") Or StringInStr($sUrl, "youtu.be")
-        Case 1 ; Facebook
+        Case 1
             Return StringInStr($sUrl, "facebook.com") Or StringInStr($sUrl, "fb.watch")
-        Case 2 ; TikTok
+        Case 2
             Return StringInStr($sUrl, "tiktok.com")
-        Case 3 ; Instagram
+        Case 3
             Return StringInStr($sUrl, "instagram.com")
-        Case 4 ; SoundCloud
+        Case 4
             Return StringInStr($sUrl, "soundcloud.com")
     EndSwitch
     Return False
 EndFunc
 
-
-; ======================================================================
-;  VERSION 3.3 - HELPERS FOR LINKS (YouTube id or full link of another site)
-; ======================================================================
 Func _IsWebLink($s)
     Return StringRegExp($s, "^(?i)https?://")
 EndFunc
 
-; SoundCloud links (soundcloud.com, m.soundcloud.com, on.soundcloud.com, snd.sc)
 Func _IsSoundCloudLink($s)
     Return StringRegExp($s, "(?i)^https?://([a-z0-9-]+\.)?(soundcloud\.com|snd\.sc)(/|$|\?)")
 EndFunc
 
-; "https://soundcloud.com/artist/some-track" -> "https://soundcloud.com/artist" (page of the artist)
 Func _SC_ArtistUrl($sUrl)
     Local $a = StringRegExp($sUrl, "(?i)^(https?://(?:[a-z0-9-]+\.)?soundcloud\.com/[^/?#]+)", 3)
     If IsArray($a) Then Return $a[0]
     Return $sUrl
 EndFunc
 
-; Seconds -> "m:ss" or "h:mm:ss" (the form SoundCloud understands in #t=)
 Func _SC_TimeFragment($iSec)
     $iSec = Int($iSec)
     If $iSec < 0 Then $iSec = 0
@@ -12680,7 +12654,6 @@ Func _SC_TimeFragment($iSec)
     Return $m & ":" & StringFormat("%02d", $s)
 EndFunc
 
-; Items from other sites (SoundCloud...) keep their full link as the "id"
 Func _VideoLink($sID)
     If _IsWebLink($sID) Then Return $sID
     Return "https://www.youtube.com/watch?v=" & $sID
@@ -12691,12 +12664,6 @@ Func _VideoShortLink($sID)
     Return "https://youtu.be/" & $sID
 EndFunc
 
-; ======================================================================
-;  CHAPTERS (version 3.3)
-;  YouTube and other sites: yt-dlp ("%(chapters)j"). Local files: ffmpeg (-i prints the chapters).
-;  Podcasts: chapters file of the feed (Podcasting 2.0) or time stamps in the show notes.
-;  Page Up / Page Down = previous / next chapter, H = list of chapters.
-; ======================================================================
 Func _Chap_Reset()
     If $g_iChapPid <> 0 Then
         If ProcessExists($g_iChapPid) Then ProcessClose($g_iChapPid)
@@ -12742,7 +12709,6 @@ Func _Chap_StartFile($sPath)
     $g_hChapTimer = TimerInit()
 EndFunc
 
-; Reads the output of the background process; when it has finished the chapters are parsed
 Func _Chap_Poll()
     If $g_iChapPid = 0 Then Return
     If $g_iChapMode = 2 Then
@@ -12804,7 +12770,6 @@ Func _Chap_Parse()
     _Chap_Set($aT, $aN, $n)
 EndFunc
 
-; Chapters from lines such as "12:30 Title" in a description / show notes. Returns the number of chapters (0 = none)
 Func _Chap_FromText($sText, ByRef $aT, ByRef $aN)
     Local $aL = StringSplit(StringReplace($sText, @CR, ""), @LF, 2)
     Local $nOut = 0, $m, $p, $fT, $fLast = -1, $i, $k
@@ -12856,13 +12821,12 @@ Func _Chap_NoneText()
     Return _T("No chapters in this video.")
 EndFunc
 
-; $iDir = 1: next chapter. $iDir = -1: start of this chapter (after 3 seconds into it) or the previous chapter
 Func _Chap_Step($iDir)
     If $g_iChapCount < 1 Then
         _ReportStatus(_Chap_NoneText())
         Return
     EndIf
-    Local $fNow = _VLC_Direct_GetTime() / 1000
+    Local $fNow = _VLC_Direct_GetSeekBase() / 1000
     Local $iCur = _Chap_IndexAt($fNow)
     Local $iTarget
     If $iDir > 0 Then
@@ -12882,12 +12846,11 @@ Func _Chap_Step($iDir)
     _Chap_Jump($iTarget)
 EndFunc
 
-; Called twice a second by the player: loads the chapters and announces a new chapter when it starts
 Func _Chap_Tick()
     _Chap_Poll()
     If $g_iChapCount < 1 Or Not $g_bAnnounceChapters Then Return
     If _VLC_Direct_GetState() <> 3 Then Return
-    Local $iIdx = _Chap_IndexAt(_VLC_Direct_GetTime() / 1000)
+    Local $iIdx = _Chap_IndexAt(_VLC_Direct_GetSeekBase() / 1000)
     If $iIdx = $g_iChapCur Then Return
     Local $bFirst = ($g_iChapCur = -1)
     $g_iChapCur = $iIdx
@@ -12911,7 +12874,7 @@ Func _ShowChaptersDialog($hParent = 0)
         $s &= ($i + 1) & ". " & _FormatTime($g_aChapT[$i]) & "  " & StringReplace($g_aChapN[$i], "|", "/") & "|"
     Next
     GUICtrlSetData($lst, StringTrimRight($s, 1))
-    Local $iCur = _Chap_IndexAt(_VLC_Direct_GetTime() / 1000)
+    Local $iCur = _Chap_IndexAt(_VLC_Direct_GetSeekBase() / 1000)
     If $iCur < 0 Then $iCur = 0
     _GUICtrlListBox_SetCurSel($lst, $iCur)
     Local $hDummyEsc = GUICtrlCreateDummy()
@@ -12940,11 +12903,6 @@ Func _ShowChaptersDialog($hParent = 0)
     If $iSel >= 0 Then _Chap_Jump($iSel)
 EndFunc
 
-; ======================================================================
-;  VOICE ENHANCEMENT (version 3.3)
-;  Light / Strong: VLC "compressor" filter (evens out loud and quiet speech) + an equalizer curve that
-;  lifts the speech range (used when the equalizer in Settings is Off). Settings > Player, or Ctrl+Shift+V in the player.
-; ======================================================================
 Func _Voice_Name($iMode)
     Switch $iMode
         Case 1
@@ -12987,9 +12945,8 @@ Func _Voice_Cycle()
     _VLC_ApplyEqualizer()
 EndFunc
 
-; The compressor is a media option: reopen the stream at the same position so the change is heard at once
 Func _Voice_Restart($sPlayUrl, $bFile)
-    Local $iPos = _VLC_Direct_GetTime()
+    Local $iPos = _VLC_Direct_GetSeekBase()
     If $bFile Then
         _VLC_Direct_Play(_PathToFileURI($sPlayUrl))
     Else
@@ -13009,12 +12966,6 @@ Func _Voice_Restart($sPlayUrl, $bFile)
     _VLC_ApplyStereoMode()
 EndFunc
 
-
-; ======================================================================
-;  PODCASTS (version 3.3)
-;  Main window > Podcasts (Alt+K): search (Apple podcast directory), paste an RSS link, My subscriptions, New episodes.
-;  Episodes play in the normal player (speed, seek, Sleep Timer, chapters...) and each episode remembers its position.
-; ======================================================================
 Func _Pod_Clean($s)
     $s = StringReplace($s, "|", "/")
     $s = StringReplace($s, @CRLF, " ")
@@ -13072,7 +13023,6 @@ Func _Pod_ParseDur($s)
     Return $t
 EndFunc
 
-; Returns [n][9]: 0 title, 1 audio link, 2 date, 3 duration (s), 4 key, 5 chapters file link, 6 show notes, 7 podcast name, 8 feed link. 0 = not a podcast feed
 Func _Pod_ParseFeed($sXml, ByRef $sTitle, ByRef $sAuthor)
     $sTitle = ""
     $sAuthor = ""
@@ -13127,7 +13077,6 @@ Func _Pod_ParseFeed($sXml, ByRef $sTitle, ByRef $sAuthor)
     Return $aEp
 EndFunc
 
-; ---- subscriptions: podcasts.dat, one line per podcast: feed|name|author|key of the newest episode already seen ----
 Func _Pod_SubLoad()
     Local $a = _RF_Read($PODCASTS_FILE)
     Local $n = UBound($a)
@@ -13168,7 +13117,6 @@ Func _Pod_IsSubscribed($sFeed)
     Return False
 EndFunc
 
-; 1 = subscribed, 0 = already subscribed, -1 = could not save
 Func _Pod_Subscribe($sFeed, $sTitle, $sAuthor, $sSeen)
     Local $aSub = _Pod_SubLoad()
     Local $n = 0, $i, $j
@@ -13218,7 +13166,6 @@ Func _Pod_SetSeen($sFeed, $sKey)
     If $bChanged Then _Pod_SubSave($aSub, $n)
 EndFunc
 
-; Number of episodes newer than the newest one seen before (feeds list the newest episode first)
 Func _Pod_NewCount(ByRef $aEp, $iCount, $sSeenKey)
     If $sSeenKey = "" Then Return 0
     Local $sK = StringLower($sSeenKey)
@@ -13228,7 +13175,6 @@ Func _Pod_NewCount(ByRef $aEp, $iCount, $sSeenKey)
     Return 0
 EndFunc
 
-; ---- played episodes: podcast_played.dat (one key per line) ----
 Func _Pod_PlayedSet()
     Local $a = _RF_Read($PODCAST_PLAYED_FILE)
     Local $s = @LF
@@ -13262,7 +13208,6 @@ Func _Pod_MarkPlayed($sKey, $bPlayed)
     _RF_Write($PODCAST_PLAYED_FILE, $aFinal)
 EndFunc
 
-; Saved positions as a dictionary: lower case "pod:key" -> milliseconds (only episodes really started and not finished)
 Func _Pod_PosDict()
     Local $oD = ObjCreate("Scripting.Dictionary")
     If Not IsObj($oD) Then Return 0
@@ -13323,7 +13268,6 @@ Func _Pod_ShowText($sTitle, $sText, $hParent)
     EndIf
 EndFunc
 
-; Chapters of an episode: chapters file of the feed (Podcasting 2.0 JSON), else time stamps in the show notes
 Func _Pod_LoadChapters(ByRef $aEp, $i)
     Local $aT[1], $aN[1], $n = 0, $sJson, $aObj, $k, $m, $sT
     If $aEp[$i][5] <> "" Then
@@ -13355,7 +13299,6 @@ Func _Pod_LoadChapters(ByRef $aEp, $i)
     EndIf
 EndFunc
 
-; Plays the episodes of a list one after the other. Shift+N / Shift+B = next / previous episode in the list; N toggles auto-play
 Func _Pod_PlayList(ByRef $aEp, $iStart, $iCount)
     Local $i = $iStart, $sAct, $sKey
     While $i >= 0 And $i < $iCount
@@ -13371,7 +13314,6 @@ Func _Pod_PlayList(ByRef $aEp, $iStart, $iCount)
         ElseIf $sAct = "BACK" Then
             $i -= 1
         ElseIf $sAct = "RESTART" Then
-            ; same episode again
         Else
             ExitLoop
         EndIf
@@ -13404,7 +13346,6 @@ Func _Pod_FillList($lst, ByRef $aEp, $iCount, $iNew, $bShowName)
     If $s <> "" Then GUICtrlSetData($lst, StringTrimRight($s, 1))
 EndFunc
 
-; Episode list window. $sFeed = "" for the combined "New episodes" list.
 Func _Pod_EpisodeList(ByRef $aEp, $iCount, $sWinTitle, $sFeed, $sFeedTitle, $sAuthor, $iNew, $bCombined)
     Local $hGui = GUICreate($sWinTitle, 520, 490)
     GUISetBkColor($COLOR_BLUE)
@@ -13514,7 +13455,6 @@ Func _Pod_EpisodeList(ByRef $aEp, $iCount, $sWinTitle, $sFeed, $sFeedTitle, $sAu
     GUIDelete($hGui)
 EndFunc
 
-; Downloads a feed and opens its episode list
 Func _Pod_OpenFeed($sFeed, $hParent)
     Local $hLoad = _Radio_Loading(_T("Loading the podcast..."))
     _Snd_LoadStart()
@@ -13526,7 +13466,7 @@ Func _Pod_OpenFeed($sFeed, $hParent)
     If IsHWnd($hParent) Then GUISwitch($hParent)
     If Not IsArray($aEp) Then
         _AppSoundPlay(@ScriptDir & "\sounds\error.wav")
-        MsgBox(48, _T("Podcasts"), _T("Cannot read this podcast. Check the link and your internet connection."))
+        _MsgLog(48, _T("Podcasts"), _T("Cannot read this podcast. Check the link and your internet connection."))
         Return
     EndIf
     _AppSoundPlay(@ScriptDir & "\sounds\ok.wav")
@@ -13557,7 +13497,7 @@ Func _Pod_ResultsWindow($sTerm, $hParent)
     If IsHWnd($hParent) Then GUISwitch($hParent)
     If Not IsArray($aRes) Then
         _AppSoundPlay(@ScriptDir & "\sounds\no_internet.wav")
-        MsgBox(48, _T("Podcasts"), _T("Cannot search podcasts now. Check your internet connection."))
+        _MsgLog(48, _T("Podcasts"), _T("Cannot search podcasts now. Check your internet connection."))
         Return
     EndIf
     If $aRes[0][2] = "" Then
@@ -13608,7 +13548,6 @@ Func _Pod_ResultsWindow($sTerm, $hParent)
     EndIf
 EndFunc
 
-; Downloads all subscribed feeds: $aCnt[i] = number of new episodes (-1 = could not be read), $aComb = the new episodes that are not played yet
 Func _Pod_FetchAll(ByRef $aSub, ByRef $aCnt, ByRef $aComb, ByRef $nComb)
     Local $nSub = UBound($aSub), $i, $j, $k, $sXml, $sT, $sA, $aEp, $iNew, $iEpN
     Local $sPlayed = _Pod_PlayedSet()
@@ -13624,7 +13563,7 @@ Func _Pod_FetchAll(ByRef $aSub, ByRef $aCnt, ByRef $aComb, ByRef $nComb)
         $iNew = _Pod_NewCount($aEp, $iEpN, $aSub[$i][3])
         $aCnt[$i] = $iNew
         _Sub_SetNew("pod", $aSub[$i][0], $iNew)
-        If $iNew > 0 Then _Sub_NotifiedSet("pod:" & $aSub[$i][0], $aEp[0][4]) ; already known: not announced again at startup
+        If $iNew > 0 Then _Sub_NotifiedSet("pod:" & $aSub[$i][0], $aEp[0][4])
         For $k = 0 To $iNew - 1
             If $nComb >= UBound($aComb) Then ExitLoop
             If StringInStr($sPlayed, @LF & StringLower($aEp[$k][4]) & @LF) Then ContinueLoop
@@ -13698,7 +13637,6 @@ Func _Pod_SubsWindow($hParent)
     GUISetState(@SW_SHOW, $hGui)
     _AllowUIPI($hGui)
     Local $iSel, $aComb[200][9], $nComb
-    ; the list is filled by _Pod_SubRefresh below
     $s = ""
     For $i = 0 To $nSub - 1
         $s &= StringReplace(_Pod_SubLabel($aSub, $i, $aCnt[$i]), "|", "/") & "|"
@@ -13758,14 +13696,13 @@ Func _Pod_SubsWindow($hParent)
     EndIf
 EndFunc
 
-; Main window > Podcasts (Alt+K)
 Func _ShowPodcasts()
     Local $hGui = GUICreate(_T("Podcasts"), 420, 200)
     GUISetBkColor($COLOR_BLUE)
     GUICtrlCreateLabel(_T("Search for a podcast, or paste an RSS feed link:"), 10, 12, 400, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
     Local $inp = GUICtrlCreateInput("", 10, 36, 400, 22)
-    _TypeSnd_Attach($inp) ; typing sounds, like the search box
+    _TypeSnd_Attach($inp)
     Local $btnSearch = GUICtrlCreateButton(_T("&Search"), 10, 72, 190, 34, $BS_DEFPUSHBUTTON)
     Local $btnSubs = GUICtrlCreateButton(_T("My s&ubscriptions"), 220, 72, 190, 34)
     Local $btnNew = GUICtrlCreateButton(_T("&New episodes"), 10, 114, 190, 34)
@@ -13813,12 +13750,6 @@ Func _ShowPodcasts()
     GUIDelete($hGui)
 EndFunc
 
-
-; ======================================================================
-;  EXTRA SEARCH SOURCES (version 3.3) - Search window > Source
-;  SoundCloud: yt-dlp keyword search ("scsearch"). Results use the full link of the item as their id.
-; ======================================================================
-; "https://soundcloud.com/artist/some-track-name" -> "some track name" (artist returned in $sUp)
 Func _Search_TitleFromUrl($sUrl, ByRef $sUp)
     Local $sPath = StringRegExpReplace($sUrl, '^(?i)https?://[^/]+/', '')
     $sPath = StringRegExpReplace($sPath, '[?#].*$', '')
@@ -13830,15 +13761,6 @@ Func _Search_TitleFromUrl($sUrl, ByRef $sUp)
     Return $sUrl
 EndFunc
 
-
-; ======================================================================
-;  SUBSCRIPTIONS (version 3.2)
-;  - YouTube channels: subscribe, My subscriptions, check for new videos
-;  - Podcasts + YouTube: check for new content when the application starts (new_content.wav)
-;  - Sounds for the podcast window, typing sounds in its search box
-; ======================================================================
-
-; ---------- sounds ----------
 Func _Snd_LoadStart()
     _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
 EndFunc
@@ -13847,10 +13769,9 @@ Func _Snd_LoadStop()
     DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
 EndFunc
 
-; ---------- typing sounds in an input box (same sounds as the search box) ----------
 Func _TypeEditProc($hWnd, $iMsg, $wParam, $lParam)
     Local $aRet = DllCall("user32.dll", "lresult", "CallWindowProcW", "ptr", $g_pTypeOld, "hwnd", $hWnd, "uint", $iMsg, "wparam", $wParam, "lparam", $lParam)
-    If $iMsg = 0x0100 Then ; WM_KEYDOWN (same behaviour as the search box)
+    If $iMsg = 0x0100 Then
         If BitAND($lParam, 0x40000000) = 0 Then
             If $wParam <> $g_iLastVkCode Or TimerDiff($g_iLastHookTime) > 50 Then
                 $g_iLastVkCode = $wParam
@@ -13888,12 +13809,11 @@ Func _TypeSnd_Detach()
     $g_hTypeEdit = 0
 EndFunc
 
-; ---------- Settings: the list of typing sounds exists only while the option is on ----------
 Func _Settings_SyncTypingSet($idChk, $idLbl, $idCbo)
     Local Static $hT = 0
     If $hT <> 0 And TimerDiff($hT) < 100 Then Return
     $hT = TimerInit()
-    If _GUICtrlTab_GetCurSel(GUICtrlGetHandle($g_hSettingsTab)) <> 4 Then Return ; only on the Search tab
+    If _GUICtrlTab_GetCurSel(GUICtrlGetHandle($g_hSettingsTab)) <> 4 Then Return
     Local $bWant = (GUICtrlRead($idChk) = $GUI_CHECKED)
     Local $aVis = DllCall("user32.dll", "bool", "IsWindowVisible", "hwnd", GUICtrlGetHandle($idCbo))
     Local $bVis = (Not @error And IsArray($aVis) And $aVis[0] <> 0)
@@ -13906,7 +13826,6 @@ Func _Settings_SyncTypingSet($idChk, $idLbl, $idCbo)
     EndIf
 EndFunc
 
-; ---------- counters of new items (kept while the application runs) ----------
 Func _Sub_GetNew($sType, $sId)
     If Not IsObj($g_oSubNew) Then Return 0
     Local $k = $sType & ":" & StringLower($sId)
@@ -13920,7 +13839,6 @@ Func _Sub_SetNew($sType, $sId, $n)
     $g_oSubNew.Item($sType & ":" & StringLower($sId)) = $n
 EndFunc
 
-; ---------- what was already announced (so the same news is not announced at every start) ----------
 Func _Sub_NotifiedKey($s)
     Return StringReplace(StringLower($s), "|", "/")
 EndFunc
@@ -13951,14 +13869,11 @@ Func _Sub_NotifiedSet($sKey, $sVal)
     _RF_Write($SUB_NOTIFIED_FILE, $aOut)
 EndFunc
 
-; ---------- YouTube subscriptions: storage ----------
-; "UCxxxx" or "@handle" -> page with the videos of the channel
 Func _YTS_ChannelUrl($sChan)
     If StringLeft($sChan, 1) = "@" Then Return "https://www.youtube.com/" & $sChan & "/videos"
     Return "https://www.youtube.com/channel/" & $sChan & "/videos"
 EndFunc
 
-; Returns a [n][3] array (channel id, name, id of the newest video already seen) or 0
 Func _YTS_Load()
     Local $a = _RF_Read($YT_SUBS_FILE)
     Local $n = UBound($a)
@@ -14005,7 +13920,6 @@ Func _YTS_GetSeen($sChan)
     Return ""
 EndFunc
 
-; Returns 1 = subscribed, 0 = was already subscribed
 Func _YTS_Subscribe($sChan, $sName, $sSeen)
     If _YTS_IsSubscribed($sChan) Then Return 0
     If $sName = "" Then $sName = $sChan
@@ -14060,8 +13974,6 @@ Func _YTS_SetSeen($sChan, $sKey)
     Next
 EndFunc
 
-; ---------- YouTube subscriptions: reading a channel ----------
-; Parses the output of yt-dlp (T:title / I:id lines). Returns the number of videos (0-based arrays, newest first)
 Func _YTS_Parse($sOut, ByRef $aIds, ByRef $aTitles)
     Local $aLines = StringSplit(StringStripCR($sOut), @LF, 2)
     Local $n = 0, $sT = "", $sLine, $sI, $i
@@ -14091,7 +14003,6 @@ Func _YTS_CmdFetch($sChan, $iMax)
     Return $YT_DLP_EXE & ' --flat-playlist --playlist-end ' & $iMax & ' --print "T:%(title)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- "' & _YTS_ChannelUrl($sChan) & '"'
 EndFunc
 
-; Latest videos of a channel. Returns the number of videos, or -1 when the channel could not be read.
 Func _YTS_Fetch($sChan, $iMax, ByRef $aIds, ByRef $aTitles)
     Local $iPid = Run(_YTS_CmdFetch($sChan, $iMax), @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
     If @error Or $iPid = 0 Then Return -1
@@ -14112,7 +14023,6 @@ Func _YTS_Fetch($sChan, $iMax, ByRef $aIds, ByRef $aTitles)
     Return $n
 EndFunc
 
-; How many videos in the list ($aIds, newest first) are newer than the one already seen
 Func _YTS_NewCount(ByRef $aIds, $n, $sSeen)
     If $sSeen = "" Or $n = 0 Then Return 0
     Local $i
@@ -14122,7 +14032,6 @@ Func _YTS_NewCount(ByRef $aIds, $n, $sSeen)
     Return $n
 EndFunc
 
-; Channel of a video: $sChan = channel id, $sName = channel name. Returns True when found.
 Func _YTS_ResolveChannel($sVideoID, ByRef $sChan, ByRef $sName, $hParent = 0)
     Local $hLoad = GUICreate(_T("Working..."), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), IsHWnd($hParent) ? $hParent : 0)
     GUICtrlCreateLabel(_T("Fetching channel information..."), 10, 25, 230, 40, $SS_CENTER)
@@ -14157,7 +14066,6 @@ Func _YTS_ResolveChannel($sVideoID, ByRef $sChan, ByRef $sName, $hParent = 0)
     Return True
 EndFunc
 
-; Subscribe to / unsubscribe from a channel. Returns 1 = subscribed, 0 = unsubscribed, -1 = nothing done.
 Func _YTS_ToggleChannel($sChan, $sName, $sSeen, $hParent)
     If _YTS_IsSubscribed($sChan) Then
         If MsgBox(36, _T("YouTube subscriptions"), _TF("You are subscribed to {1}. Do you want to unsubscribe?", $sName), 0, $hParent) = 6 Then
@@ -14181,22 +14089,18 @@ Func _YTS_ToggleChannel($sChan, $sName, $sSeen, $hParent)
     Return -1
 EndFunc
 
-; From a video (or a channel found in the search results): subscribe to its channel
 Func _YTS_SubscribeFromItem($sID, $sTitle, $sType, $hParent = 0)
     Local $sChan = "", $sName = ""
     If $sType = "channel" Then
         $sChan = $sID
         $sName = $sTitle
     ElseIf Not _YTS_ResolveChannel($sID, $sChan, $sName, $hParent) Then
-        MsgBox(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."), 0, $hParent)
+        _MsgLog(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."), 0, $hParent)
         Return
     EndIf
     _YTS_ToggleChannel($sChan, $sName, "", $hParent)
 EndFunc
 
-; ---------- YouTube subscriptions: check by hand ----------
-; Checks every channel. $aCnt[i] = number of new videos (-1 = could not be read). The new videos are collected in
-; $aCIds / $aCTitles / $aCChan (channel name) / $nComb; $aNewest[i] = newest video of channel i.
 Func _YTS_CheckAll(ByRef $aSub, ByRef $aCnt, ByRef $aCIds, ByRef $aCTitles, ByRef $aCChan, ByRef $nComb, ByRef $aNewest, $hParent = 0)
     Local $nSub = UBound($aSub), $i, $k, $n, $iNew, $aIds[1], $aTit[1]
     $nComb = 0
@@ -14214,7 +14118,7 @@ Func _YTS_CheckAll(ByRef $aSub, ByRef $aCnt, ByRef $aCIds, ByRef $aCTitles, ByRe
         $iNew = _YTS_NewCount($aIds, $n, $aSub[$i][2])
         $aCnt[$i] = $iNew
         _Sub_SetNew("yt", $aSub[$i][0], $iNew)
-        If $iNew > 0 Then _Sub_NotifiedSet("yt:" & $aSub[$i][0], $aIds[0]) ; already known: not announced again at startup
+        If $iNew > 0 Then _Sub_NotifiedSet("yt:" & $aSub[$i][0], $aIds[0])
         For $k = 0 To $iNew - 1
             If $nComb >= UBound($aCIds) Then ExitLoop
             $aCIds[$nComb] = $aIds[$k]
@@ -14243,7 +14147,6 @@ Func _YTS_FillList($lst, ByRef $aSub, ByRef $aCnt)
     Next
 EndFunc
 
-; List of the new videos of all channels: Enter = play, Ctrl+Enter = play as audio
 Func _YTS_NewVideosWindow(ByRef $aCIds, ByRef $aCTitles, ByRef $aCChan, $nComb, $hParent = 0)
     Local $hGui = GUICreate(_T("New videos"), 520, 440)
     GUISetBkColor($COLOR_BLUE)
@@ -14295,7 +14198,6 @@ Func _YTS_NewVideosWindow(ByRef $aCIds, ByRef $aCTitles, ByRef $aCChan, $nComb, 
     WEnd
 EndFunc
 
-; Main window > YouTube Subscriptions
 Func _YTS_SubsWindow($hParent = 0)
     Local $aSub = _YTS_Load()
     If Not IsArray($aSub) Then
@@ -14373,7 +14275,6 @@ Func _YTS_SubsWindow($hParent = 0)
                 Else
                     _YTS_NewVideosWindow($aCIds, $aCTitles, $aCChan, $nComb, $hGui)
                     GUISwitch($hGui)
-                    ; they have been shown: from now on they are no longer new
                     For $i = 0 To $nSub - 1
                         If $aCnt[$i] > 0 And $aNewest[$i] <> "" Then
                             _YTS_SetSeen($aSub[$i][0], $aNewest[$i])
@@ -14421,10 +14322,8 @@ Func _YTS_SubsWindow($hParent = 0)
     GUIDelete($hGui)
 EndFunc
 
-; ---------- check for new content when the application starts ----------
-; Runs in small steps from Adlib so the window stays responsive. Paused while another window (player...) is open.
 Func _Sub_StartupCheck()
-    If $g_bSubWindowOpen Then Return ; try again later
+    If $g_bSubWindowOpen Then Return
     AdlibUnRegister("_Sub_StartupCheck")
     Local $aPod = _Pod_SubLoad(), $aYT = _YTS_Load()
     Local $nP = 0, $nY = 0, $i, $k = 0
@@ -14466,7 +14365,6 @@ Func _Sub_Tick()
         $g_iSubJobI += 1
         Return
     EndIf
-    ; YouTube channel: yt-dlp runs in the background, we only look at it from time to time
     If $g_iSubPid = 0 Then
         $g_iSubPid = Run(_YTS_CmdFetch($g_aSubJobs[$g_iSubJobI][1], 30), @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
         If @error Or $g_iSubPid = 0 Then
@@ -14481,7 +14379,7 @@ Func _Sub_Tick()
     $g_bSubData &= StdoutRead($g_iSubPid, False, True)
     StderrRead($g_iSubPid)
     If ProcessExists($g_iSubPid) Then
-        If TimerDiff($g_hSubTimer) > 60000 Then ; too slow: skip this channel
+        If TimerDiff($g_hSubTimer) > 60000 Then
             ProcessClose($g_iSubPid)
             $g_iSubPid = 0
             $g_iSubJobI += 1
@@ -14511,7 +14409,6 @@ Func _Sub_CheckPodcastJob($i)
     _Sub_Record("pod", $g_aSubJobs[$i][1], $iUnplayed, $aEp[0][4])
 EndFunc
 
-; Remembers what was found; counts it for the announcement only if it was not announced before
 Func _Sub_Record($sType, $sId, $iNew, $sNewestKey)
     _Sub_SetNew($sType, $sId, $iNew)
     If $iNew <= 0 Then Return
@@ -14530,7 +14427,7 @@ Func _Sub_Finish()
     Local $iP = $g_iSubNewPod, $iY = $g_iSubNewYT
     $g_iSubNewPod = 0
     $g_iSubNewYT = 0
-    If $iP + $iY = 0 Then Return ; nothing new: no sound, no message
+    If $iP + $iY = 0 Then Return
     _AppSoundPlay(@ScriptDir & "\sounds\new_content.wav")
     Local $s
     If $iP > 0 And $iY > 0 Then
@@ -14541,4 +14438,46 @@ Func _Sub_Finish()
         $s = _TF("New content: {1} new YouTube videos.", $iY)
     EndIf
     _NVDA_Speak($s)
+EndFunc
+
+
+; ===== Application log: %APPDATA%\VDHMediaCenter\logs\app.log =====
+Func _AppLog($sTag, $sText)
+    Local $sFile = $LOG_DIR & "\app.log"
+    If FileGetSize($sFile) > 1000000 Then FileMove($sFile, $LOG_DIR & "\app.old.log", 1)
+    Local $h = FileOpen($sFile, 1 + 8 + 256)
+    If $h = -1 Then Return
+    FileWriteLine($h, @YEAR & "-" & @MON & "-" & @MDAY & " " & @HOUR & ":" & @MIN & ":" & @SEC & " [" & $sTag & "] " & $sText)
+    FileClose($h)
+EndFunc
+
+Func _AppLog_Start()
+    If FileExists($LOG_DIR & "\running.flag") Then _AppLog("WARN", "Previous session did not close normally (crash, kill or power off)")
+    FileClose(FileOpen($LOG_DIR & "\running.flag", 2))
+    _AppLog("START", "Version " & $version & " | " & @OSVersion & " " & @OSArch & " build " & @OSBuild & " | " & @ScriptDir)
+    Local $aNeed[3] = ["yt-dlp.exe", "deno.exe", "ffmpeg.exe"]
+    For $i = 0 To 2
+        _AppLog("CHECK", $aNeed[$i] & (FileExists(@ScriptDir & "\lib\" & $aNeed[$i]) ? " found" : " MISSING in lib"))
+    Next
+    OnAutoItExitRegister("_AppLog_Exit")
+EndFunc
+
+Func _AppLog_Exit()
+    _AppLog("EXIT", "exit method " & @exitMethod & ", code " & @exitCode)
+    FileDelete($LOG_DIR & "\running.flag")
+EndFunc
+
+; Records ERROR/WARNING lines printed by yt-dlp, ffmpeg and other helper programs
+Func _LogProcErr($sWhere, $sErr)
+    Local $a = StringRegExp($sErr, "(?im)^.*(?:error|warning|failed).*$", 3)
+    If Not IsArray($a) Then Return
+    For $i = (UBound($a) > 10 ? UBound($a) - 10 : 0) To UBound($a) - 1
+        _AppLog("PROC " & $sWhere, StringLeft(StringStripWS($a[$i], 3), 500))
+    Next
+EndFunc
+
+; Shows an error/warning box and records it
+Func _MsgLog($iFlag, $sTitle, $sText, $iTimeout = 0, $hWnd = 0)
+    _AppLog("MSG", $sTitle & ": " & StringRegExpReplace($sText, "[\r\n]+", " "))
+    Return MsgBox($iFlag, $sTitle, $sText, $iTimeout, $hWnd)
 EndFunc

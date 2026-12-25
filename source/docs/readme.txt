@@ -6,10 +6,10 @@ After downloading, please extract the file. Note: If your antivirus software sca
 After running, an interface will appear with the following functions:
 Play Video or Music Link: This function allows you to paste a YouTube or SoundCloud link so you can listen. SoundCloud links are played as audio, and the player window is named SoundCloud Audio Player (YouTube audio is named YouTube Audio Player). It includes a Play (Default Player) button to listen directly within the software interface. Play in Browser allows you to open it directly in your browser.
 Play a direct link: You can watch videos directly from YouTube or sites that support stream links.
-Download from Link: This function allows you to paste the YouTube link to download the video. When you paste the link to the entire playlist, it will download the entire playlist. Note: Downloading the playlist takes quite a long time. You can currently download MP4, WebM, MP3, WAV, and M4A videos. Additionally, you can also download videos from other sites outside of YouTube.
+Download from Link: This function allows you to paste the YouTube link to download the video. When you paste the link to the entire playlist, it will download the entire playlist. Note: Downloading the playlist takes quite a long time. You can currently download MP4, WebM, MP3, WAV, and M4A videos. Additionally, you can also download videos from other sites outside of YouTube. Tick "Split into chapters (one file per chapter)" to also get one file for each chapter of the video (for example "01 - Introduction.mp3"). It works with every format, MP3, M4A, WAV, OGG, MP4 and WebM, and is also in the Download Options of a video from the search results, in Download all favorites and in Download Collection. If the video has no chapters, you only get the normal file.
 Search Videos and Music: This function allows you to search for a song or video of your choice. When you press this button, a "Enter keyword to search" box will appear where you can enter your desired result. For example, the result might be "hello". After entering the result, find the search button and press it. When you press the search button, another interface will appear where you can use the up and down arrow keys or navigate with your mouse to browse through the list boxes. After finding the desired result, press it again, and the options interface will appear. You can do whatever you want with this interface; you can play, download, or copy the video link to your clipboard.
-Search History: Search history will be stored for convenient searching.
-Favorite Video: A list of favorite videos will appear when clicking this button. If there are no favorite videos, you will be prompted.
+Search History: Search history will be stored for convenient searching. Press Enter (or double click) on a keyword to search it again straight away, Delete From History removes it, and Esc closes the window.
+Favorite Video: A list of favorite videos will appear when clicking this button. If there are no favorite videos, you will be prompted. The window also has a Download all favorites button (alt+d): choose the format and bitrate, optionally tick Split into chapters, and all your favorite videos are downloaded one after another.
 Your collection: You can watch your favorite collections with the best videos.
 Watch History: Review the history of videos you've watched before.
 Play Queue: Shows the songs waiting to play. Add songs from the context menu of a list (Add to queue) or from the Options menu of the player. The queue plays in the order the songs were added and each song is removed from it when it starts. When the queue is empty, playback goes back to the list you were listening to, with the song after the one that was playing before the queue. Press alt+up / alt+down in the queue window to change the order. Press enter on a song to play it (control+enter plays it as audio); the applications key or shift+f10 opens the same context menu as the YouTube results, with Remove from queue instead of Add to queue. The window also has a Clear all queue button and a Close button.
@@ -27,8 +27,9 @@ We have designed a help menu where you can find every valuable information
 about: reading information (app_name, version v.v).
 readme: Read the software instructions.
 contact: Contribute ideas for software development.
-Checked for Updates: Allows users to check for software updates when new versions are available.
-Checked for Updates yt_dlp: Automatically check for updates to the yt dlp library when new versions are available.
+Updates: a submenu of the Help menu with the two items below.
+Check application updates: checks whether a newer version of this software is available.
+Check YouTube components updates: checks for new versions of yt-dlp and Deno, the components used to play and download from YouTube, and updates them.
 visit website: You can visit to know more about this project.
 view changelog: see new changelog for lated version.
 contribute: See who has contributed to this project.
@@ -50,8 +51,8 @@ control+shift+q: open the play queue (player).
 alt+g: go to channel.
 alt+b: open in Browser.
 alt+h: Search History.
-control+shift+u: activate update application.
-control+shift+y: activate update yt_dlp.
+control+shift+u: check application updates.
+control+shift+y: check YouTube components updates.
 Ctrl + Shift + T: Read Total Duration.
 control+t: Read Elapsed Time.
 1 through 9: Jump to 10% through 90% of the video duration.
@@ -226,11 +227,11 @@ You can customize your favorite features in this settings section. Press F1 on a
 General tab
 This tab will give you a few options:
 Application language(requires restart): You can choose the language that is easiest for you to understand.
-Automatically check for updates on startup: the app looks for a newer version every time it opens.
+Automatically check for application updates on startup: the app looks for a newer version every time it opens.
 Start program automatically after login: the app launches by itself when you sign in to Windows.
 Check subscriptions for new content on startup: when on, each time the application starts it checks your podcasts and YouTube channels quietly and tells you if there is something new (nothing is said if there is not). When off, use the check buttons by hand.
 Automatically detect YouTube links in clipboard on launch: if you have copied a YouTube or SoundCloud link, the app offers to play or download it as soon as it starts.
-Automatically check for yt-dlp updates on startup: keeps the download engine (yt-dlp) up to date so that downloading and searching keep working.
+Automatically check for YouTube components updates on startup: keeps yt-dlp and Deno up to date so that playing, downloading and searching keep working.
 Turn off sound in application: If you're feeling too dissatisfied with the sound system, this option will solve that problem.
 show logo when the application start: If selected, the logo sound will be on, and off if you deselect it.
 Remember where I stopped in each audio file (Resume): when you open an audio file from your computer again, it continues from where you stopped. Each file remembers its own position.
@@ -301,6 +302,13 @@ Change...: opens a window where you press the new keys for the selected action, 
 Reset this one: sets the selected action back to its original shortcut.
 Remove: removes the shortcut of the selected action.
 Reset all shortcuts: sets every shortcut of the main window and the player back to the original keys.
+Log files
+If something does not work, the logs help to find the cause. Press Windows+R, type %APPDATA%\VDHMediaCenter\logs and press Enter.
+app.log: startup and exit, versions, missing components, errors and warnings.
+The same folder holds the YouTube client log and the radio recording log.
+When you report a problem, send these files. Check them first, because they can contain links, titles, search text and folder names from your computer.
+Things to keep in mind when using the software:
+When listening to music, use the left and right arrow keys to seek (fast-forward or rewind); avoid seeking too rapidly, as this may cause lag. If you select a search result and press Enter to play it, but the application kicks you back to the list, simply remain on that same result and press Enter once more—it will then begin playback.
 Contact Information:
 If you would like to provide feedback, you can contact me through the following methods:
 Phone: 0366934510

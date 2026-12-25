@@ -1,0 +1,17 @@
+dưới đây sẽ là cách viết nhật kí thay đổi dành riêng cho release mới:
+1. vẫn tạo release như bình thường.
+2. trong phần mô tả hãy nhập theo thể thức sau:
+đầu tiên là văn bản tiếng anh.
+sau đó hãy viết thêm
+<!-- vietnamese
+đoạn văn bản bằng tiếng việt
+-->
+viết như thế này khi người dùng đang sử dụng tiếng việt mà gặp bản cập nhật sẽ xem được nhật kí thay đổi theo ngôn ngữ tiếng việt thay vì tiếng anh.
+trong mã nguồn không cần làm gì cả.
+ví dụ dễ hiểu:
+- add some new sounds.
+<!-- vietnamese
+- đã thêm một vài âm thanh mới
+-->
+cái này dành riêng cho web thôi.
+cảm ơn rất nhiều.

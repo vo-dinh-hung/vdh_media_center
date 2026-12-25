@@ -1,0 +1,316 @@
+README cho VDH_MEDIA_CENTER
+Giới thiệu:
+VDHMediaCenter được tạo bởi VDH Productions. Phần mềm này cho phép bạn tìm kiếm trên YouTube, tải xuống video hoặc thậm chí phát video nếu bạn muốn. Tôi tạo ra phần mềm này để giúp bạn xem video youtube một cách thuận tiện mà không cần lo lắng về việc nghe chúng ở đâu.
+Hướng dẫn:
+Sau khi tải về, vui lòng giải nén tệp. Lưu ý: Nếu phần mềm chống vi-rút của bạn quét tệp EXE, vui lòng tắt phần mềm chống vi-rút của bạn. Tìm tệp VDH Media Center.exe để bắt đầu một cửa sổ phần mềm.
+Sau khi chạy, một giao diện sẽ xuất hiện với các chức năng sau:
+Phát video hoặc liên kết âm nhạc: Chức năng này cho phép bạn dán liên kết YouTube hoặc SoundCloud để bạn có thể nghe. Liên kết SoundCloud được phát dưới dạng âm thanh và cửa sổ trình phát được đặt tên là Trình phát âm thanh SoundCloud (YouTube Audio được đặt tên là YouTube Audio Player). Nó bao gồm một nút Play (Mặc định) để nghe trực tiếp trong giao diện phần mềm. Chơi trong trình duyệt cho phép bạn mở trực tiếp trong trình duyệt của mình.
+Phát liên kết trực tiếp: Bạn có thể xem video trực tiếp từ YouTube hoặc các trang web hỗ trợ liên kết luồng.
+Download from link: Chức năng này cho phép bạn dán link youtube để tải video về. Khi bạn dán liên kết vào toàn bộ danh sách phát, nó sẽ tải xuống toàn bộ danh sách phát. Lưu ý: Việc tải xuống danh sách phát mất khá nhiều thời gian. Bạn hiện có thể tải xuống các video MP4, WebM, MP3, WAV và M4A. Ngoài ra, bạn cũng có thể tải xuống video từ các trang web khác bên ngoài YouTube. Đánh dấu vào "Chia thành các chương (một tệp mỗi chương)" để lấy một tệp cho mỗi chương của video (ví dụ "01 - Giới thiệu.mp3"). Nó hoạt động với mọi định dạng, MP3, M4A, WAV, OGG, MP4 và WEBM, đồng thời cũng nằm trong các tùy chọn tải xuống của video từ kết quả tìm kiếm, tải xuống tất cả các mục yêu thích và trong bộ sưu tập tải xuống. Nếu video không có chương, bạn chỉ nhận được tệp bình thường.
+Tìm kiếm video và âm nhạc: Chức năng này cho phép bạn tìm kiếm một bài hát hoặc video mà bạn chọn. Khi bạn nhấn nút này, một hộp "Enter Keyword to Search" sẽ xuất hiện nơi bạn có thể nhập kết quả mong muốn. Ví dụ, kết quả có thể là "Xin chào". Sau khi nhập kết quả, hãy tìm nút tìm kiếm và nhấn nó. Khi bạn nhấn nút tìm kiếm, một giao diện khác sẽ xuất hiện nơi bạn có thể sử dụng các phím mũi tên lên và xuống hoặc điều hướng bằng chuột để duyệt qua các hộp danh sách. Sau khi tìm thấy kết quả mong muốn, nhấn lại và giao diện tùy chọn sẽ xuất hiện. Bạn có thể làm bất cứ điều gì bạn muốn với giao diện này; Bạn có thể phát, tải xuống hoặc sao chép liên kết video vào clipboard của mình.
+Lịch sử tìm kiếm: Lịch sử tìm kiếm sẽ được lưu trữ để tìm kiếm thuận tiện. Nhấn Enter (hoặc nhấp đúp) vào một từ khóa để tìm kiếm lại ngay lập tức, xóa khỏi lịch sử sẽ xóa nó và ESC đóng cửa sổ.
+Video yêu thích: Một danh sách các video yêu thích sẽ xuất hiện khi nhấp vào nút này. Nếu không có video yêu thích, bạn sẽ được nhắc. Cửa sổ cũng có nút Tải xuống tất cả các mục yêu thích (Alt + D): Chọn định dạng và tốc độ bit, chọn tùy chọn chia thành các chương và tất cả các video yêu thích của bạn được tải xuống lần lượt.
+Bộ sưu tập của bạn: Bạn có thể xem bộ sưu tập yêu thích của mình với những video hay nhất.
+Xem lịch sử: Xem lại lịch sử của các video bạn đã xem trước đây.
+Chơi hàng đợi: Hiển thị các bài hát đang chờ phát. Thêm bài hát từ menu ngữ cảnh của danh sách (Thêm vào hàng đợi) hoặc từ menu tùy chọn của trình phát. Hàng đợi phát theo thứ tự các bài hát đã được thêm vào và mỗi bài hát sẽ bị xóa khỏi nó khi nó bắt đầu. Khi hàng đợi trống, phát lại sẽ trở lại danh sách bạn đang nghe, với bài hát sau bài hát đang phát trước hàng đợi. Nhấn Alt + Up / Alt + down trong cửa sổ Hàng đợi để thay đổi thứ tự. Nhấn Enter trên một bài hát để phát nó (Control + Enter phát nó dưới dạng âm thanh); Phím applications hoặc Shift + F10 sẽ mở cùng một menu ngữ cảnh với kết quả YouTube, với Xóa  khỏi hàng đợi thay vì thêm vào hàng đợi. Cửa sổ cũng có nút xóa  tất cả  hàng đợi và nút đóng.
+Tải xuống hàng đợi: Điều này cho phép bạn tải nhạc từ hàng đợi về máy tính.
+Nghe tệp âm thanh: Bạn có thể nghe nhạc từ các tệp trên máy tính của mình.
+Thêm tệp: Nghe tệp.
+Thêm thư mục: Nghe một thư mục có nhiều tệp bên trong.
+Tệp gần đây (ALT + E): Hiển thị các tệp âm thanh bạn đã nghe gần đây. Nhấn Enter để phát lại một tệp; Nó tiếp tục từ nơi bạn dừng lại nếu sơ yếu lý lịch được bật trong cài đặt. Nhấn delete để xóa tệp đã chọn. Cửa sổ cũng đã loại bỏ các nút đã chọn, xóa tất cả và đóng. Các tệp âm thanh từ máy tính của bạn được giữ ở đây thay vì trong lịch sử xem.
+Thư mục gần đây (ALT + O): Hiển thị các thư mục bạn đã nghe gần đây, cùng với tệp cuối cùng bạn đã phát trong mỗi thư mục. Nhấn Enter để tiếp tục nghe thư mục đó.
+Radio Player (ALT + R): Nghe đài phát thanh từ khắp nơi trên thế giới. Đầu tiên chọn duyệt theo quốc gia hoặc theo ngôn ngữ và chọn một từ danh sách, sau đó nhập tên vào hộp tìm kiếm (để trống để xem các đài phổ biến nhất) và nhấn Enter trên một đài để phát nó. Nếu kết nối với một trạm bị giảm, ứng dụng sẽ cố gắng kết nối lại bằng chính nó. Sử dụng Thay đổi Quốc gia (ALT + G) để chọn quốc gia hoặc ngôn ngữ khác.
+Các đài yêu thích (ALT + V): Mở các đài phát thanh bạn đã thêm vào mục yêu thích của mình. Nhấn Enter để phát một, nhấn Delete để xóa nó hoặc sử dụng Xóa tất cả các mục yêu thích.
+Trong giao diện chính của phần mềm, bạn có thể nhấn phím Alt để mở menu trợ giúp. Trong menu này, bạn có thể xem thông tin của phần mềm, đọc README và liên hệ với nhà phát triển chính.
+Thực đơn trợ giúp:
+Chúng tôi đã thiết kế một menu trợ giúp, nơi bạn có thể tìm thấy mọi thông tin có giá trị
+Giới thiệu: Đọc thông tin (app_name, phiên bản v.v).
+Readme: Đọc hướng dẫn phần mềm.
+Liên hệ: Đóng góp ý kiến phát triển phần mềm.
+Cập nhật: Một menu con của menu Trợ giúp với hai mục bên dưới.
+Kiểm tra cập nhật ứng dụng: Kiểm tra xem phiên bản mới hơn của phần mềm này có khả dụng hay không.
+Kiểm tra các bản cập nhật thành phần YouTube: Kiểm tra các phiên bản mới của YT-DLP và Deno, các thành phần được sử dụng để phát và tải xuống từ YouTube, đồng thời cập nhật chúng.
+Truy cập trang web: Bạn có thể truy cập để biết thêm về dự án này.
+xem nhật kí thay đổi: Xem bảng thay đổi mới cho phiên bản hiện tại.
+Đóng góp: Xem ai đã đóng góp cho dự án này.
+Gửi phản hồi: Vui lòng gửi cho chúng tôi phản hồi của bạn.
+thực đơn chính
+Có một vài lựa chọn nhỏ để bạn dễ dàng truy cập:
+Thoát: Bạn có thể thoát khỏi chương trình hoặc nhấn Alt + F4 để đóng ứng dụng.
+Cài đặt: Trong phần này sẽ có một vài tùy chọn để bạn cấu hình theo sở thích của mình.
+Phím tắt chính:
+Chúng tôi đã chỉ định các phím tắt để bạn dễ dàng sử dụng phần mềm và linh hoạt trong các thao tác của mình.
+home: đầu video
+end: Kết thúc video
+Control + K: Sao chép liên kết video (mở một hộp thoại để chọn liên kết tiêu chuẩn hoặc liên kết Youtu.be ngắn).
+Control + Left / Right: xoay trái và lia phải.
+C: Sao chép tiêu đề của bản nhạc bạn đang nghe (không có hộp thoại, chỉ có thông báo nói / trạng thái).
+Alt + Left / Right: Tua lại / tua đi nhanh chính xác 1 phút.
+Control + Q: Thêm bài hát bạn đang nghe vào hàng đợi phát (player).
+Control + Shift + Q: Mở hàng đợi phát (người chơi).
+Alt + G: Chuyển đến kênh.
+Alt + B: Mở trong trình duyệt.
+Alt + H: Lịch sử tìm kiếm.
+Control + Shift + U: Kiểm tra các bản cập nhật ứng dụng.
+Control + Shift + Y: Kiểm tra các bản cập nhật thành phần YouTube.
+Ctrl + Shift + T: Đọc tổng thời lượng.
+Control + T: Đọc thời gian đã trôi qua.
+Từ 1 đến 9: Nhảy lên 10% thông qua 90% thời lượng video.
+F2: Xem thay đổi.
+F1: Xem README
+R: Chuyển đổi lặp lại.
+Shift + N: Video tiếp theo.
+Shift + B: Video trước.
+N: Chuyển đổi tự động tiếp theo (Video được khuyến nghị).
+Ctrl + W: Thoát khỏi ứng dụng.
+s/d/f: thay đổi tốc độ (nhanh/bình thường/chậm).
+(trừ) / = (bằng nhau): giảm/ tăng bước tua (giây nhảy bằng mũi tên).
+Ctrl + Shift + E: Để chuyển đổi chế độ Cinema (Fullscreen).
+Ctrl + Shift + C: Kích hoạt video nhận xét.
+Ctrl + Enter: Phát âm thanh.
+Control + Shift + S: Kích hoạt cài đặt
+Control + G: Đi đến thời gian (chỉ hợp lệ trong giao diện người chơi).
+Dấu ngoặc bên trái [: Bắt đầu lựa chọn.
+Dấu ngoặc bên phải]: lựa chọn kết thúc.
+Alt + O: Vào menu tùy chọn (chỉ sử dụng trong trình phát nhạc).
+Control + S: Lưu lựa chọn dưới dạng.
+Control + Shift + D: Video mô tả ...
+Mũi tên trái / phải: tua lại / tua đi nhanh
+Alt + W: Xem lịch sử
+P: Xem phần trăm video.
+Control + R: Xem thời gian còn lại.
+Mũi tên lên/xuống: tăng/giảm âm lượng
+Mũi tên trái / phải: tua lại / tua đi nhanh
+Control + Alt + T: Kích hoạt bảng điểm video.
+Control + Alt + L: Kích hoạt xem lời bài hát.
+Trang Lên / Xuống: Chương trước / Tiếp theo (khi video, tập hoặc tệp có chương).
+H: Danh sách các chương, nhấn Enter để nhảy đến một chương.
+Control + Shift + V: Tăng cường giọng nói (tắt / nhẹ / mạnh).
+Phím tắt cửa sổ chính:
+Dưới đây là các phím tắt của các nút trên cửa sổ chính. Bạn có thể thay đổi tất cả chúng trong Cài đặt> Phím tắt.
+Alt + D: Tải xuống từ liên kết.
+Alt + P: Phát video hoặc liên kết âm nhạc.
+Alt + L: Phát liên kết trực tiếp.
+Alt + S: Tìm kiếm video và âm nhạc.
+Alt + C: Bộ sưu tập của bạn.
+Alt + U: Nghe tệp âm thanh.
+Alt + E: Các tệp gần đây.
+Alt + O: Các thư mục gần đây.
+Alt + R: Máy nghe nhạc radio.
+Alt + V: Các trạm yêu thích.
+Alt + K: podcast.
+Alt + Y: Đăng ký YouTube.
+Alt + Q: Chơi hàng đợi.
+Alt + Z: Tải xuống hàng đợi.
+Alt + F: Yêu thích.
+Alt + W: Xem lịch sử.
+Control + Shift + S: Cài đặt.
+F1: README.
+F2: Xem thay đổi.
+podcast:
+Podcast (Cửa sổ chính, Alt + K) cho phép bạn nghe podcast.
+Hộp tìm kiếm: Nhập tên của podcast và nhấn Enter để tìm kiếm thư mục podcast của Apple, hoặc dán liên kết RSS của podcast để mở trực tiếp.
+Tìm kiếm: Tìm podcast. Nhấn Enter trên podcast để mở danh sách các tập của nó (đầu tiên mới nhất), sau đó nhấn Enter trên một tập để phát nó.
+Đăng ký của tôi: Các podcast bạn theo dõi. Enter sẽ mở một cái, xóa các lần hủy đăng ký và kiểm tra các tập mới sẽ tính các tập mới của mỗi podcast.
+Tập mới: Các tập xuất hiện kể từ lần cuối bạn mở mỗi podcast mà bạn theo dõi. Nhập lượt chơi một.
+Danh sách tập phim Phím tắt: Enter: Phát. Control + D: Đăng ký hoặc hủy đăng ký. Control + M: Đánh dấu tập là đã phát hoặc không phát. Control + K: Sao chép liên kết tập. Control + I: Hiển thị ghi chú. ESC: Đóng.
+Các tập phát trong trình phát thông thường: tất cả các phím tắt của người chơi hoạt động (Tốc độ, tìm kiếm, đi thời gian, hẹn giờ ngủ trong menu tùy chọn, chương, tăng cường giọng nói). Shift + N / Shift + B Phát tập tiếp theo / trước đó của danh sách và N bật hoặc tắt tự động phát của tập tiếp theo.
+Mỗi tập phim ghi nhớ nơi bạn dừng lại và tiếp tục từ đó. Danh sách hiển thị mới, nghe (thời gian) và phát cho mỗi tập. Đăng ký và vị trí được lưu trong thư mục cài đặt của bạn.
+Hộp tìm kiếm podcast có âm thanh giống như cửa sổ tìm kiếm: âm thanh chính trong khi bạn nhập (nếu âm thanh đang bật trong cài đặt), âm thanh đang tải trong khi tìm kiếm hoặc mở podcast, kết quả là âm thanh khi tìm thấy podcast và âm thanh ổn khi podcast hoặc tập phim mở ra.
+Các tập mới của podcast bạn theo dõi được thông báo với âm thanh new_content.wav (xem "Nội dung mới" bên dưới).
+
+Đăng ký YouTube:
+Đăng ký YouTube (Cửa sổ chính, Alt + Y) liệt kê các kênh YouTube mà bạn theo dõi.
+Để đăng ký: Nhấn Ctrl + D trong danh sách video của một kênh hoặc chọn Đăng ký kênh trong menu ngữ cảnh của video (Kết quả tìm kiếm, Lịch sử, Mục yêu thích, Bộ sưu tập) hoặc Tùy chọn> Đăng ký kênh trong trình phát.
+Enter mở một kênh với 100 video mới nhất của nó; Các video được xuất bản kể từ chuyến thăm cuối cùng của bạn được đánh dấu mới. Nhấn Enter trên video để phát video, Ctrl + Enter để phát video dưới dạng âm thanh.
+Xóa các lần hủy đăng ký. Kiểm tra video mới tính các video mới của mỗi kênh. Video mới liệt kê các video mới của tất cả các kênh (nhập phát, Ctrl + Enter phát dưới dạng âm thanh); Sau khi bạn đã xem danh sách, chúng không còn mới nữa.
+
+Nội dung mới:
+Khi một podcast hoặc kênh YouTube bạn theo dõi sẽ xuất bản một cái gì đó mới, ứng dụng sẽ phát new_content.wav và cho biết có bao nhiêu tập và video mới.
+Nếu "Kiểm tra đăng ký cho nội dung mới khi khởi động" (Cài đặt> Chung, theo mặc định), ứng dụng sẽ kiểm tra lặng lẽ mỗi khi khởi động. Nếu không có gì là mới, bạn không nghe thấy gì. Nếu nó tắt, không có gì được kiểm tra khi khởi động; Sử dụng kiểm tra các tập mới (podcast> đăng ký của tôi) và kiểm tra video mới (đăng ký YouTube) khi bạn muốn xem.
+Tin tức tương tự chỉ được thông báo một lần.
+
+Chương:
+Khi video, tập hoặc tập tin âm thanh có các chương, Page Down sẽ nhảy sang chương tiếp theo, page up đến đầu chương hiện tại (nhấn lại trong vòng 3 giây để chuyển sang chương trước), và H mở danh sách các chương (Enter Jump to the Chapter). Tiêu đề của mỗi chương mới được công bố khi nó bắt đầu (Cài đặt> Trình phát> Thông báo tiêu đề chương khi chương mới bắt đầu). Menu tùy chọn của người chơi cũng có các chương.
+YouTube và các trang web khác: Các chương đến từ video thông qua YT-DLP, vì vậy chúng xuất hiện vài giây sau khi video bắt đầu (bạn nghe thấy có bao nhiêu chương).
+Tệp âm thanh và video trên máy tính của bạn: Các chương được lưu trữ trong tệp được đọc bằng ffmpeg.
+Podcast: Tệp chương của nguồn cấp dữ liệu, hoặc các dòng như tiêu đề 12:30 trong ghi chú chương trình (ít nhất là ba).
+Tăng cường giọng nói:
+làm cho lời nói rõ ràng hơn. Ánh sáng nhẹ nhàng, mạnh mẽ giúp ghi âm yên tĩnh hoặc không rõ ràng. Một máy nén phát ra các giọng nói to và yên tĩnh và bộ cân bằng nâng phạm vi giọng nói (phần bộ cân bằng chỉ được sử dụng khi bộ cân bằng trong cài đặt tắt). Thay đổi nó trong Cài đặt> Trình phát> Tăng cường giọng nói hoặc nhấn Control + Shift + V trong trình phát: nó tắt, nhẹ và mạnh trong khi bạn nghe (âm thanh khởi động lại ở cùng một vị trí trong giây lát). Nó cũng hoạt động cho đài phát thanh từ đài tiếp theo.
+Nguồn tìm kiếm:
+Trong cửa sổ tìm kiếm, nguồn chọn nơi tìm kiếm: YouTube (mặc định) hoặc SoundCloud. Danh sách bộ lọc chỉ được sử dụng cho YouTube. SoundCloud sử dụng từ khóa tìm kiếm của YT-DLP.
+Phím tắt radio:
+Dưới đây là các phím tắt trong cửa sổ Trình phát radio:
+Enter: Phát trạm đã chọn.
+Control + Up/Down: Tăng/giảm âm lượng. Thanh trượt âm lượng cũng có thể được thay đổi bằng trái / phải (5) và trang lên / xuống (10).
+Control + Left / Right: xoay trái và lia phải.
+Page Up/Page Down: trước/ trạm kế tiếp.
+Control + D: Thêm trạm vào mục yêu thích của bạn (Radio Player).
+delete: Xóa đài khỏi mục yêu thích của bạn (trạm yêu thích).
+Control + R: Khởi động hoặc dừng ghi trạm.
+Control + I: Nghe bài hát đang phát.
+Alt + S: Dừng lại.
+Alt + K: Sao chép liên kết trạm.
+Alt + T: Mở bộ hẹn giờ ngủ.
+Alt + G: Thay đổi quốc gia hoặc ngôn ngữ.
+ESC: Đóng cửa sổ.
+Phím tắt tập tin nghe:
+Dưới đây là các phím tắt trong giao diện Trình phát nhạc (chỉ áp dụng cho tính năng "Lắng nghe tệp âm thanh"):
+Tập tin nghe:
+space: Phát / Tạm dừng
+s/d/f: thay đổi tốc độ (nhanh/bình thường/chậm).
+home: đầu video
+end: Kết thúc video
+Từ 1 đến 9: Nhảy lên 10% thông qua 90% thời lượng video.
+(trừ) / = (bằng nhau): giảm/ tăng bước tua (giây nhảy bằng mũi tên).
+Mũi tên lên/xuống: tăng/giảm âm lượng
+Mũi tên trái / phải: tua lại / tua đi nhanh
+Alt + Trái / Phải: Tua lại / Tua nhanh 1 phút.
+Control + Left / Right: xoay trái và lia phải.
+C: Sao chép tiêu đề của tệp.
+i: Xem thông tin
+Control + Alt + L: Kích hoạt xem lời bài hát.
+Control + E: Mở bộ cân bằng.
+Thư mục nghe:
+n: tập tin tiếp theo
+B: Tệp trước đó
+Control + Home: Tệp đầu tiên
+Control + End: Tệp cuối cùng
+space: Phát / Tạm dừng
+s/d/f: thay đổi tốc độ (nhanh/bình thường/chậm).
+home: đầu video
+end: Kết thúc video
+Từ 1 đến 9: Nhảy lên 10% thông qua 90% thời lượng video.
+(trừ) / = (bằng nhau): giảm/ tăng bước tua (giây nhảy bằng mũi tên).
+Mũi tên lên/xuống: tăng/giảm âm lượng
+Mũi tên trái / phải: tua lại / tua đi nhanh
+Alt + Trái / Phải: Tua lại / Tua nhanh 1 phút.
+Control + Left / Right: xoay trái và lia phải.
+C: Sao chép tiêu đề của tệp.
+Control + Alt + L: Kích hoạt xem lời bài hát.
+Menu tùy chọn:
+Bạn có thể truy cập trong trình phát nhạc.
+Phát: Kích hoạt phát video.
+Phát âm thanh: Cho phép bạn nghe nhạc dưới dạng âm thanh.
+Tới kênh: Bạn có thể vào kênh You Tube chính thức.
+Tải xuống: Tải xuống video từ ống của bạn.
+Chọn định dạng: Bạn có thể chọn từ nhiều định dạng khác nhau.
+Chọn Bitrate: Bạn có thể chọn bitrate bạn muốn.
+Chọn thành phần tên tệp đầu ra tùy chỉnh: Các hành động sau sẽ được thực hiện:
+Không đánh số
+Không đánh số và tạo thư mục con
+đánh số
+Đánh số và tạo thư mục con
+Nút tải: Khi nhấn, kích hoạt tải xuống video.
+Nút Hủy: Hủy tải xuống hoặc đóng giao diện.
+Sao chép liên kết: Mở một hộp thoại nơi bạn chọn liên kết tiêu chuẩn (youtube.com/watch?v=...) hoặc liên kết ngắn (youtu.be/...) để sao chép và dán vào các công cụ chỉnh sửa. Sử dụng nút đóng hoặc ESC để đóng nó. Liên kết của SoundCloud và các trang web khác không có dạng ngắn, vì vậy chúng được sao chép (hoặc chia sẻ) ngay lập tức mà không có hộp thoại này.
+Thêm vào Hàng đợi: Thêm video vào hàng đợi phát.
+Chơi hàng đợi: Mở hàng đợi phát.
+Thêm vào hàng đợi tải xuống: Thêm video vào hàng đợi tải xuống.
+Mở trong trình duyệt: Mở kết quả tìm kiếm trong trình duyệt mặc định.
+Thêm vào mục yêu thích: Bạn có thể thêm video bạn muốn nghe vào danh sách yêu thích của mình.
+Mô tả video: Phần này là để đọc mô tả video. Bạn cũng có thể xuất nó sang tệp .txt hoặc .html để đọc.
+Nhận xét video: Tại đây bạn có thể đọc, sao chép và xuất tệp từ tất cả các nhận xét trong video bạn đã chọn.
+Đi tới Thời gian: Cho phép bạn chuyển sang bất kỳ bản nhạc nào trong video.
+Sleep Timer: Cho phép bạn lên lịch để tắt nhạc. Tính năng này rất hữu ích khi bạn cần yên tĩnh để nghỉ ngơi. Bạn cũng có thể chọn làm mờ âm lượng trước khi ứng dụng đóng và đặt thời gian mờ dần. Bộ hẹn giờ ngủ cũng có sẵn trong Trình phát radio (ALT + T).
+Thêm vào bộ sưu tập: Bạn có thể thêm video bạn đang xem vào bộ sưu tập của mình. Nếu nó đã ở trong một, mục sẽ bị xóa khỏi bộ sưu tập.
+Bản ghi video: Bạn có thể đọc những gì trong video.
+Chỉ văn bản: Chỉ hiển thị văn bản bình thường.
+Với dấu thời gian: hiển thị thời gian để bạn biết chính xác khi nào nó ở đó.
+Xem lời bài hát: Bạn có thể dễ dàng đọc lời bài hát bạn đang nghe.
+Chia sẻ: Bạn có thể chia sẻ video với bạn bè xung quanh thông qua các dịch vụ được hỗ trợ sau:
+telegram.
+Facebook.
+Khi bạn chọn một dịch vụ, một hộp thoại hỏi liên kết nào để chia sẻ: liên kết tiêu chuẩn (youtube.com/watch?v=...) hoặc liên kết ngắn (youtu.be/...). Sử dụng nút Hủy hoặc ESC để đóng nó mà không cần chia sẻ.
+Cài đặt
+Bạn có thể tùy chỉnh các tính năng yêu thích của mình trong phần Cài đặt này. Nhấn F1 trên bất kỳ tùy chọn nào để nghe mô tả ngắn về nó.
+Tab Chung
+Tab này sẽ cung cấp cho bạn một vài tùy chọn:
+Ngôn ngữ ứng dụng (yêu cầu khởi động lại): Bạn có thể chọn ngôn ngữ dễ hiểu nhất.
+Tự động kiểm tra các bản cập nhật ứng dụng khi khởi động: Ứng dụng tìm kiếm phiên bản mới hơn mỗi khi mở ra.
+Bắt đầu chương trình tự động sau khi đăng nhập: Ứng dụng tự khởi chạy khi bạn đăng nhập vào Windows.
+Kiểm tra đăng ký nội dung mới khi khởi động: mỗi khi ứng dụng khởi động, nó sẽ kiểm tra podcast và kênh YouTube của bạn một cách lặng lẽ và cho bạn biết nếu có điều gì mới (không nói gì nếu không có). Khi tắt, sử dụng các nút kiểm tra bằng tay.
+Tự động phát hiện các liên kết YouTube trong Clipboard khi khởi chạy: Nếu bạn đã sao chép liên kết YouTube hoặc SoundCloud, ứng dụng cung cấp để phát hoặc tải xuống ngay khi bắt đầu.
+Tự động kiểm tra các bản cập nhật thành phần YouTube khi khởi động: Luôn cập nhật YT-DLP và Deno để việc chơi, tải xuống và tìm kiếm tiếp tục hoạt động.
+Tắt âm thanh trong ứng dụng: Nếu bạn cảm thấy quá không hài lòng với hệ thống âm thanh, tùy chọn này sẽ giải quyết vấn đề đó.
+Hiển thị logo khi ứng dụng bắt đầu: Nếu được chọn, âm thanh của logo sẽ được bật và tắt nếu bạn bỏ chọn nó.
+Hãy nhớ nơi tôi dừng lại trong mỗi tệp âm thanh (Resume): Khi bạn mở lại tệp âm thanh từ máy tính, nó tiếp tục từ nơi bạn dừng lại. Mỗi tập tin ghi nhớ vị trí riêng của nó.
+Hiển thị giấy phép khi bắt đầu ứng dụng: Khi được chọn, giấy phép được xác nhận mỗi khi ứng dụng bắt đầu: Âm thanh cửa được phát và bạn nghe thấy giấy phép được chấp nhận. Khi bị xóa, âm thanh cửa không được phát và ứng dụng sẽ mở ngay lập tức.
+Tab Trình phát
+Trong tab này sẽ có một số tùy chọn được sử dụng cho trình phát nhạc:
+Thiết bị đầu ra âm thanh: Chọn thiết bị âm thanh (loa, tai nghe ...) mà người chơi sử dụng.
+Bỏ qua im lặng (chỉ được khuyến nghị cho âm nhạc): Tự động nhảy qua các phần im lặng của âm thanh.
+Equalizer: Chọn một cài đặt trước (tắt, flat, cổ điển, rock, pop ...) để điều chỉnh âm thanh, chẳng hạn như âm trầm và âm bổng, cho phù hợp với loại âm thanh. Bạn cũng có thể nhấn Control + E trong trình phát để mở cửa sổ bộ cân bằng, nơi bạn chọn cài đặt trước hoặc chọn tùy chỉnh để tự đặt preamp và từng dải tần số. Sử dụng các phím mũi tên trái và phải trên thanh trượt để thay đổi nó bằng 1 dB, lên và trang xuống 5 dB. Nút Đặt lại (phẳng) đặt mọi thanh trượt trở về 0.
+Bình thường hóa âm lượng (giữ độ ồn ngay cả giữa các bản nhạc).
+Tăng cường giọng nói: Tắt, nhẹ hoặc mạnh. Làm cho giọng nói rõ ràng hơn cho podcast và bài giảng (cũng control+ shift + v trong trình phát).
+Thông báo tiêu đề chương Khi một chương mới bắt đầu: Trình đọc màn hình đọc từng chương mới khi nó bắt đầu.
+Tìm kiếm chế độ thông báo: Chọn những gì bạn nghe thấy khi tua lại hoặc tua đi nhanh.
+Im lặng: Không có gì được thông báo.
+Phần trăm đọc: Thông báo vị trí mới dưới dạng phần trăm của video.
+Thời gian đọc: Thông báo vị trí mới là một thời gian.
+Sau khi kết thúc video: Chọn những gì người chơi làm khi video kết thúc.
+Đóng trình phát: Đóng cửa sổ trình phát.
+Phát lại video: Phát lại cùng một video.
+Không làm gì cả: Người chơi vẫn mở và không có gì xảy ra.
+Khoảng thời gian chuyển tiếp nhanh (giây): Phím mũi tên phải nhảy về phía trước bao nhiêu giây.
+Rewind Interval (giây): Phím mũi tên bên trái nhảy ngược lại bao nhiêu giây.
+Tiếp tục xem (Tiếp tục từ vị trí cuối cùng): Khi bạn mở lại video, video tiếp tục từ nơi bạn dừng lại.
+Lưu lịch sử xem: Ghi lại các video bạn xem để chúng xuất hiện trong lịch sử xem.
+Lưu lịch sử tìm kiếm: Giữ từ khóa tìm kiếm của bạn để chúng xuất hiện trong lịch sử tìm kiếm.
+Nút phát hành động: Chọn trình phát nào sẽ mở khi bạn nhấn nút phát.
+Chơi với trình phát mặc định của máy tính: Mở video trong trình phát media được cài đặt trên máy tính của bạn.
+Chơi với trình phát mặc định của ứng dụng: Phát bên trong trình phát riêng của ứng dụng.
+Kênh âm thanh: Chọn cách phát các kênh âm thanh trái và phải: âm thanh nổi bình thường, các kênh hoán đổi, chỉ tai trái, chỉ tai phải, hoặc đơn âm (cả hai kênh được trộn lẫn với nhau). Sự thay đổi được áp dụng cho âm nhạc ngay lập tức.
+Stereo (bình thường): nó được áp dụng mặc định.
+Reverse Stereo: hoán đổi kênh trái và phải.
+Chỉ tai trái: Kênh trái sang loa trái, loa phải im lặng.
+Chỉ tai phải: Kênh phải sang loa phải, loa trái im lặng.
+Mono: Tất cả các kênh sẽ được hợp nhất thành một kênh.
+Auto Pan Audio (Ctrl + Left / Ctrl + Right bị vô hiệu hóa): Khi được chọn, âm nhạc sẽ tự chuyển động, di chuyển chậm giữa tai trái và tai phải trong khi phát, không có gì để nhấn. Ctrl + Left và Ctrl + Right không làm gì khi tùy chọn này đang bật. Xóa tùy chọn này để xoay bằng tay một lần nữa.
+Thời gian chu kỳ tự động (giây, 1 - 60): mất bao nhiêu giây một lần quét toàn bộ từ trái sang phải và quay lại mất bao nhiêu giây. Nó chỉ có thể được thay đổi trong khi Auto Pan Audio được chọn.
+Tab tải xuống:
+Trong tab này, bạn có thể tùy chỉnh một số hành động:
+Hộp chỉnh sửa đường dẫn Tải xuống Chỉ đọc: Hiển thị thư mục lưu tải xuống. nó không thể được nhập vào; Sử dụng nút Thay đổi đường dẫn để chọn thư mục khác.
+Nút thay đổi đường dẫn: Cho phép bạn chọn một thư mục khác để tải xuống.
+Đặt lại đường dẫn đến nút mặc định: Quay trở lại thư mục tải xuống mặc định.
+Tab radio
+Trong tab này, bạn có thể tùy chỉnh cách ghi các đài phát thanh. Để ghi lại đài bạn đang nghe, nhấn Control + R trong trình phát radio; nhấn nó một lần nữa để dừng lại. Bản ghi được lưu với tên trạm và ngày và giờ.
+Thư mục ghi: Hiển thị thư mục lưu các bản ghi (theo mặc định là thư mục ROAD_RECORDING trong thư mục ứng dụng). nó không thể được nhập vào.
+Thay đổi đường dẫn: Chọn một thư mục khác để ghi âm.
+Đặt lại về thư mục mặc định: Quay trở lại thư mục ROAD_RECORD mặc định.
+Mở thư mục ghi âm: Mở thư mục trong Windows Explorer.
+Định dạng ghi: Chọn MP3, M4A, OGG hoặc WAV.
+Ghi âm bitrate: Chất lượng của các bản ghi MP3, M4A và OGG. Số cao hơn âm thanh tốt hơn và tạo ra một tệp lớn hơn. WAV không được nén, vì vậy nó bỏ qua cài đặt này.
+Các kênh ghi âm: Ghi âm trong âm thanh nổi hoặc đơn âm (một nửa kích thước tệp).
+Tỷ lệ mẫu: Chọn tốc độ lấy mẫu, hoặc giữ mức mà trạm sử dụng (giống như trạm).
+Tự động dừng ghi sau (phút, 0 = không bao giờ): quá trình ghi sẽ tự dừng lại sau nhiều phút này.
+Âm lượng ghi (0-100): Bản ghi âm có độ ồn lớn như thế nào. 100 là thể tích đầy đủ của trạm.
+Tab Tìm kiếm
+Trong tab này, bạn có thể tùy chỉnh cài đặt tìm kiếm:
+Tự động tìm kiếm sau khi nhập giọng: Tìm kiếm ngay sau khi bạn nói xong mà không cần nhấn nút tìm kiếm.
+Bật gõ âm thanh trong hộp tìm kiếm: Phát âm thanh cho mỗi phím bạn nhập vào các hộp tìm kiếm (cửa sổ tìm kiếm và podcast).
+Chọn Âm thanh gõ: Chọn âm thanh được phát trong khi gõ. Danh sách này chỉ xuất hiện khi tùy chọn ở trên được bật.
+Tab Dữ liệu
+Trong tab này sẽ có một vài tùy chọn liên quan đến dữ liệu cấu hình:
+Cấu hình sao lưu: Lưu cài đặt hiện tại của bạn vào một tệp để lưu giữ an toàn.
+Khôi phục cấu hình: Tải cài đặt của bạn trở lại từ tệp sao lưu bạn đã lưu trước đó.
+Tab Phím tắt
+Trong tab này, bạn có thể thay đổi các phím tắt thành các phím bạn thích.
+Hiển thị các phím tắt cho: Chọn xem danh sách hiển thị các phím tắt của cửa sổ chính hoặc của trình phát.
+Danh sách phím tắt: Sử dụng các phím mũi tên lên và xuống để chọn một hành động và nhấn Enter để thay đổi phím tắt của nó.
+Thay đổi ...: Mở một cửa sổ nơi bạn nhấn các phím mới cho hành động đã chọn hoặc chọn chúng từ danh sách.
+Đặt lại cái này: Đặt hành động đã chọn trở lại phím tắt ban đầu.
+Remove: Xóa phím tắt của hành động đã chọn.
+Đặt lại tất cả các phím tắt: Đặt mọi phím tắt của cửa sổ chính và trình phát trở lại các phím ban đầu.
+tệp nhật ký
+Nếu một cái gì đó không hoạt động, các bản ghi sẽ giúp tìm ra nguyên nhân. Nhấn Windows + R, nhập %AppData%\vdhmediacenter\logs và nhấn Enter.
+App.log: Khởi động và thoát, phiên bản, thiếu thành phần, lỗi và cảnh báo.
+Cùng một thư mục chứa nhật ký máy khách YouTube và nhật ký ghi âm thanh.
+Khi bạn báo cáo sự cố, hãy gửi các tệp này. Kiểm tra chúng trước, vì chúng có thể chứa các liên kết, tiêu đề, tên văn bản tìm kiếm và tên thư mục từ máy tính của bạn.
+Những điều cần lưu ý khi sử dụng phần mềm:
+Khi nghe nhạcNếu bạn chọn một kết quả tìm kiếm và nhấn Enter để phát nó, nhưng ứng dụng sẽ quay trở lại danh sách, chỉ cần giữ nguyên kết quả đó và nhấn Enter một lần nữa - sau đó nó sẽ bắt đầu phát lại.
+Thông tin liên hệ:
+Nếu bạn muốn cung cấp phản hồi, bạn có thể liên hệ với tôi thông qua các phương pháp sau:
+Điện thoại: 0366934510
+Email: https://mail.google.com/mail/u/0/?fs=1&tf=cm&source=mailto&to=vodinhhungtnlg@gmail.com
+Facebook: https://www.facebook.com/profile.php?id=100083295244149

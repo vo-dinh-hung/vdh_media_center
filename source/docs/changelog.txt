@@ -1,3 +1,22 @@
+changes for version 3.3
+- We have fixed the long-standing issue where the software was unable to play music from YouTube. Thank you to all the users who reported this.
+- Now the list of countries with radio will be more complete.
+- Now, the change logs will display on a single line. It no longer breaks into half-sentence sections like before.
+- removed the unnecessary comments to make the software cleaner.
+- From version 3.3 onwards, the changelog will display in the language you selected in the settings.
+- update nvda controller client to latest version.
+- add new option "Split into chapters (one file per chapter)" in Download from link, in the Download Options of a video, and when downloading all favorites or a whole collection. It works with every format (MP3, M4A, WAV, OGG, MP4 and WebM): the whole file is downloaded and also split into one file per chapter, named like "01 - Chapter title.mp3" (uses the yt-dlp option --split-chapters). If the video has no chapters, only the normal file is downloaded.
+- fix Search History: pressing Enter on a keyword now searches it straight away (it did nothing before). Double click also works, and Esc closes the window.
+- add Download all favorites (Alt+D) button in Favorite Videos: choose a format and bitrate (and, if you like, split into chapters) and every favorite video is downloaded one after another, just like downloading a whole collection.
+- I don't understand why the previous version lost the updated.wav file because our team was negligent when it was released. This version has been added back.
+- add logging to make errors easier to fix. All logs are now in the folder %APPDATA%\VDHMediaCenter\logs.
+- The new app.log records startup and exit, the software and Windows version, missing components (yt-dlp, Deno, ffmpeg), error and warning messages, and many errors from yt-dlp and the downloader.
+- The YouTube client log (yt_client.log) is now saved in the logs folder instead of the application folder.
+- The radio recording log is now saved in the logs folder too.
+- "Check for yt-dlp updates" is now called "Check YouTube components updates", because it updates both yt-dlp and Deno.
+- add an Updates submenu in the Help menu, with "Check application updates" and "Check YouTube components updates".
+- the option "Automatically check for updates on startup" is now called "Automatically check for application updates on startup".
+
 changes for version 3.2
 - Copy link now opens a dialog so you can choose which kind of link to copy: the standard link (https://www.youtube.com/watch?v=...) or the short link (https://youtu.be/...).
 - The dialog has a Close button (or press Esc) and stays open after copying, so you can copy both kinds of link one after the other.
