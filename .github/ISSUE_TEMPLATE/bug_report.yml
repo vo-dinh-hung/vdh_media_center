@@ -1,0 +1,43 @@
+name: Bug report
+description: Report something broken in VDH Media Center
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: textarea
+    id: vdhmediacenter_version
+    attributes:
+      label: VDH Media Center version
+      placeholder: "e.g. 3.3"
+    validations:
+      required: true
+  - type: textarea
+    id: windows_version
+    attributes:
+      label: Windows version
+      placeholder: "e.g. Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, starting from opening VDH Media Center.
+      placeholder: |
+        1. Open VDH Media Center
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: checkboxes
+    id: disabled_check
+    attributes:
+      label: Does the problem disappear when you turn off the feature?
+      options:
+        - label: "Yes"
+        - label: "No"
+        - label: Not tested yet
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screen reader and version, error messages, log excerpts.
