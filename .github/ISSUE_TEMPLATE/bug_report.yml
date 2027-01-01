@@ -1,15 +1,16 @@
 name: Bug report
-description: Report something broken in VDH media center
+description: Report something broken in VDH Media Center
+title: "[Bug]: "
 labels: [bug]
 body:
-  - type: input
-    id: VDHMediaCenter_version
+  - type: textarea
+    id: vdhmediacenter_version
     attributes:
-      label: you using vdh media center version
+      label: VDH Media Center version
       placeholder: "e.g. 3.3"
     validations:
       required: true
-  - type: input
+  - type: textarea
     id: windows_version
     attributes:
       label: Windows version
@@ -20,13 +21,17 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Exact steps, starting from NVDA running with navSounds installed.
+      description: Exact steps, starting from opening VDH Media Center.
+      placeholder: |
+        1. Open VDH Media Center
+        2. ...
+        3. ...
     validations:
       required: true
   - type: checkboxes
     id: disabled_check
     attributes:
-      label: Does the problem disappear when turn off feature?
+      label: Does the problem disappear when you turn off the feature?
       options:
         - label: "Yes"
         - label: "No"
@@ -35,4 +40,4 @@ body:
     id: extra
     attributes:
       label: Anything else
-      description: Sound pack in use, error tones, log excerpts.
+      description: Screen reader and version, error messages, log excerpts.
