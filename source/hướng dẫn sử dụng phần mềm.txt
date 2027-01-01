@@ -10,7 +10,9 @@ Download from link: Chức năng này cho phép bạn dán link youtube để t�
 Tìm kiếm video và âm nhạc: Chức năng này cho phép bạn tìm kiếm một bài hát hoặc video mà bạn chọn. Khi bạn nhấn nút này, một hộp "Enter Keyword to Search" sẽ xuất hiện nơi bạn có thể nhập kết quả mong muốn. Ví dụ, kết quả có thể là "Xin chào". Sau khi nhập kết quả, hãy tìm nút tìm kiếm và nhấn nó. Khi bạn nhấn nút tìm kiếm, một giao diện khác sẽ xuất hiện nơi bạn có thể sử dụng các phím mũi tên lên và xuống hoặc điều hướng bằng chuột để duyệt qua các hộp danh sách. Sau khi tìm thấy kết quả mong muốn, nhấn lại và giao diện tùy chọn sẽ xuất hiện. Bạn có thể làm bất cứ điều gì bạn muốn với giao diện này; Bạn có thể phát, tải xuống hoặc sao chép liên kết video vào clipboard của mình.
 Lịch sử tìm kiếm: Lịch sử tìm kiếm sẽ được lưu trữ để tìm kiếm thuận tiện. Nhấn Enter (hoặc nhấp đúp) vào một từ khóa để tìm kiếm lại ngay lập tức, xóa khỏi lịch sử sẽ xóa nó và ESC đóng cửa sổ.
 Video yêu thích: Một danh sách các video yêu thích sẽ xuất hiện khi nhấp vào nút này. Nếu không có video yêu thích, bạn sẽ được nhắc. Cửa sổ cũng có nút Tải xuống tất cả các mục yêu thích (Alt + D): Chọn định dạng và tốc độ bit, chọn tùy chọn chia thành các chương và tất cả các video yêu thích của bạn được tải xuống lần lượt.
+Dấu trang đã lưu (Alt+M): khi đang phát, ấn B để lưu vị trí. Trong danh sách, ấn Enter để phát từ vị trí đó, F2 để ghi chú, Delete để xóa. Nút Xóa tất cả dấu trang sẽ xóa sạch danh sách.
 Bộ sưu tập của bạn: Bạn có thể xem bộ sưu tập yêu thích của mình với những video hay nhất.
+Chia sẻ danh sách: trong mục yêu thích dùng Xuất mục yêu thích (Alt+X) hoặc Nhập mục yêu thích (Alt+I); trong Bộ sưu tập dùng Xuất bộ sưu tập hoặc Nhập bộ sưu tập. Nhập mục yêu thích chỉ thêm video chưa có; nhập bộ sưu tập luôn tạo bộ mới.
 Xem lịch sử: Xem lại lịch sử của các video bạn đã xem trước đây.
 Chơi hàng đợi: Hiển thị các bài hát đang chờ phát. Thêm bài hát từ menu ngữ cảnh của danh sách (Thêm vào hàng đợi) hoặc từ menu tùy chọn của trình phát. Hàng đợi phát theo thứ tự các bài hát đã được thêm vào và mỗi bài hát sẽ bị xóa khỏi nó khi nó bắt đầu. Khi hàng đợi trống, phát lại sẽ trở lại danh sách bạn đang nghe, với bài hát sau bài hát đang phát trước hàng đợi. Nhấn Alt + Up / Alt + down trong cửa sổ Hàng đợi để thay đổi thứ tự. Nhấn Enter trên một bài hát để phát nó (Control + Enter phát nó dưới dạng âm thanh); Phím applications hoặc Shift + F10 sẽ mở cùng một menu ngữ cảnh với kết quả YouTube, với Xóa  khỏi hàng đợi thay vì thêm vào hàng đợi. Cửa sổ cũng có nút xóa  tất cả  hàng đợi và nút đóng.
 Tải xuống hàng đợi: Điều này cho phép bạn tải nhạc từ hàng đợi về máy tính.
@@ -27,6 +29,7 @@ Chúng tôi đã thiết kế một menu trợ giúp, nơi bạn có thể tìm 
 Giới thiệu: Đọc thông tin (app_name, phiên bản v.v).
 Readme: Đọc hướng dẫn phần mềm.
 Liên hệ: Đóng góp ý kiến phát triển phần mềm.
+Tải xuống thành phần YouTube: tải yt-dlp và Deno vào %APPDATA%\VDHMediaCenter\YouTube components. Đây là các thành phần cần để tìm kiếm, phát và tải từ YouTube. Khi chưa có, phần mềm sẽ hỏi mỗi lần khởi động; chọn Không nếu muốn tải sau, phần mềm vẫn chạy. Sau khi tải xong, phần mềm sẽ yêu cầu khởi động lại; chọn Có (Yes) để khởi động lại ngay.
 Cập nhật: Một menu con của menu Trợ giúp với hai mục bên dưới.
 Kiểm tra cập nhật ứng dụng: Kiểm tra xem phiên bản mới hơn của phần mềm này có khả dụng hay không.
 Kiểm tra các bản cập nhật thành phần YouTube: Kiểm tra các phiên bản mới của YT-DLP và Deno, các thành phần được sử dụng để phát và tải xuống từ YouTube, đồng thời cập nhật chúng.
@@ -42,13 +45,15 @@ Phím tắt chính:
 Chúng tôi đã chỉ định các phím tắt để bạn dễ dàng sử dụng phần mềm và linh hoạt trong các thao tác của mình.
 home: đầu video
 end: Kết thúc video
-Control + K: Sao chép liên kết video (mở một hộp thoại để chọn liên kết tiêu chuẩn hoặc liên kết Youtu.be ngắn).
+Control + K: Sao chép ngay liên kết tiêu chuẩn của video (youtube.com/watch?v=...) vào clipboard. Một hộp thông báo sẽ xác nhận, kể cả với liên kết theo thời gian và đoạn chọn sao chép bằng Control + C trong trình phát.
+Control + Shift + K: Sao chép ngay liên kết rút gọn (youtu.be/...) vào clipboard. Hai phím này dùng được trong trình phát, kết quả tìm kiếm, mục yêu thích, lịch sử, hàng đợi phát và bộ sưu tập.
 Control + Left / Right: xoay trái và lia phải.
 C: Sao chép tiêu đề của bản nhạc bạn đang nghe (không có hộp thoại, chỉ có thông báo nói / trạng thái).
 Alt + Left / Right: Tua lại / tua đi nhanh chính xác 1 phút.
 Control + Q: Thêm bài hát bạn đang nghe vào hàng đợi phát (player).
 Control + Shift + Q: Mở hàng đợi phát (người chơi).
-Alt + G: Chuyển đến kênh.
+Alt + G: Mở kênh của video trong ứng dụng (trình phát, yêu thích, lịch sử).
+Alt + Shift + G: Mở kênh của video trong trình duyệt.
 Alt + B: Mở trong trình duyệt.
 Alt + H: Lịch sử tìm kiếm.
 Control + Shift + U: Kiểm tra các bản cập nhật ứng dụng.
@@ -63,9 +68,11 @@ Shift + N: Video tiếp theo.
 Shift + B: Video trước.
 N: Chuyển đổi tự động tiếp theo (Video được khuyến nghị).
 Ctrl + W: Thoát khỏi ứng dụng.
-s/d/f: thay đổi tốc độ (nhanh/bình thường/chậm).
+s/d/f: thay đổi tốc độ (chậm hơn/bình thường/nhanh hơn).
 (trừ) / = (bằng nhau): giảm/ tăng bước tua (giây nhảy bằng mũi tên).
-Ctrl + Shift + E: Để chuyển đổi chế độ Cinema (Fullscreen).
+Ctrl + Shift + F: Bật hoặc tắt toàn màn hình (chỉ khi phát video).
+Ctrl + Shift + E / Ctrl + Alt + E: Chỉnh Equalizer tới / lui ngay khi đang phát.
+Ctrl + Shift + V / Ctrl + Alt + V: Chỉnh tăng cường giọng nói tới / lui.
 Ctrl + Shift + C: Kích hoạt video nhận xét.
 Ctrl + Enter: Phát âm thanh.
 Control + Shift + S: Kích hoạt cài đặt
@@ -74,6 +81,8 @@ Dấu ngoặc bên trái [: Bắt đầu lựa chọn.
 Dấu ngoặc bên phải]: lựa chọn kết thúc.
 Alt + O: Vào menu tùy chọn (chỉ sử dụng trong trình phát nhạc).
 Control + S: Lưu lựa chọn dưới dạng.
+B: Lưu dấu trang.
+L: Bật hoặc tắt lặp đoạn đã chọn giữa [ và ] (trình phát).
 Control + Shift + D: Video mô tả ...
 Mũi tên trái / phải: tua lại / tua đi nhanh
 Alt + W: Xem lịch sử
@@ -126,7 +135,7 @@ Enter mở một kênh với 100 video mới nhất của nó; Các video đư�
 Xóa các lần hủy đăng ký. Kiểm tra video mới tính các video mới của mỗi kênh. Video mới liệt kê các video mới của tất cả các kênh (nhập phát, Ctrl + Enter phát dưới dạng âm thanh); Sau khi bạn đã xem danh sách, chúng không còn mới nữa.
 
 Nội dung mới:
-Khi một podcast hoặc kênh YouTube bạn theo dõi sẽ xuất bản một cái gì đó mới, ứng dụng sẽ phát new_content.wav và cho biết có bao nhiêu tập và video mới.
+Khi podcast hoặc kênh YouTube bạn theo dõi có nội dung mới lúc khởi động, phần mềm phát new_content.wav và hiện hộp thoại. Xem video mới (Enter) phát các video mới dưới dạng video, Mở các tập mới liệt kê tập podcast mới, Đóng để tắt hộp thoại.
 Nếu "Kiểm tra đăng ký cho nội dung mới khi khởi động" (Cài đặt> Chung, theo mặc định), ứng dụng sẽ kiểm tra lặng lẽ mỗi khi khởi động. Nếu không có gì là mới, bạn không nghe thấy gì. Nếu nó tắt, không có gì được kiểm tra khi khởi động; Sử dụng kiểm tra các tập mới (podcast> đăng ký của tôi) và kiểm tra video mới (đăng ký YouTube) khi bạn muốn xem.
 Tin tức tương tự chỉ được thông báo một lần.
 
@@ -139,6 +148,21 @@ Tăng cường giọng nói:
 làm cho lời nói rõ ràng hơn. Ánh sáng nhẹ nhàng, mạnh mẽ giúp ghi âm yên tĩnh hoặc không rõ ràng. Một máy nén phát ra các giọng nói to và yên tĩnh và bộ cân bằng nâng phạm vi giọng nói (phần bộ cân bằng chỉ được sử dụng khi bộ cân bằng trong cài đặt tắt). Thay đổi nó trong Cài đặt> Trình phát> Tăng cường giọng nói hoặc nhấn Control + Shift + V trong trình phát: nó tắt, nhẹ và mạnh trong khi bạn nghe (âm thanh khởi động lại ở cùng một vị trí trong giây lát). Nó cũng hoạt động cho đài phát thanh từ đài tiếp theo.
 Nguồn tìm kiếm:
 Trong cửa sổ tìm kiếm, nguồn chọn nơi tìm kiếm: YouTube (mặc định) hoặc SoundCloud. Danh sách bộ lọc chỉ được sử dụng cho YouTube. SoundCloud sử dụng từ khóa tìm kiếm của YT-DLP.
+lưu link phát:
+Link phát của bài/video YouTube hoặc SoundCloud được lưu vào file stream_cache.dat trong thư mục %APPDATA%\VDHMediaCenter\cache. Lần sau nghe lại sẽ phát mà không cần lấy link, cho đến khi link hết hạn hoặc không còn dùng được (YouTube thường vài giờ). Link chỉ được lưu sau khi đã phát được 3 giây; nếu tải hoặc phát bị lỗi thì không lưu. Không lưu video đang phát trực tiếp. File chỉ chứa link, không chứa âm thanh hay hình ảnh, bạn có thể xóa bất cứ lúc nào.
+bộ lọc tìm kiếm (mỗi lần chọn một bộ lọc):
+- Không lọc: tìm kiếm YouTube bình thường.
+- Video / Shorts / Kênh / Danh sách phát / Phim: chỉ hiện đúng loại đó. Shorts còn thêm chữ "shorts" vào từ khóa.
+- Phát trực tiếp: chỉ các video đang phát trực tiếp (trước đây là "Trực tiếp").
+- Hôm nay / Tuần này / Tháng này / Năm nay: video tải lên trong khoảng thời gian đó, theo thứ tự của YouTube.
+- Dưới 4 phút / Từ 4 đến 20 phút / Trên 20 phút: video có độ dài tương ứng, phần mềm kiểm tra lại độ dài. Không gồm video đang phát trực tiếp.
+- 4K / HD: video có chất lượng 4K hoặc HD.
+- Có phụ đề: video có phụ đề.
+- Giấy phép Creative Commons: video phát hành theo giấy phép Creative Commons.
+- Có gắn vị trí: video có gắn thông tin địa điểm. Không phải là video ở gần bạn.
+- Mới nhất: gom video của hôm nay, tuần này, năm nay rồi xếp video mới nhất lên đầu (thay cho "Ngày tải lên"). Ngày chỉ gần đúng, chỉ tải một đợt.
+- Xem nhiều nhất: yêu cầu YouTube ưu tiên video phổ biến.
+- Đánh giá: YouTube đã bỏ sắp xếp theo đánh giá từ năm 2026, nên có thể cho kết quả bình thường.
 Phím tắt radio:
 Dưới đây là các phím tắt trong cửa sổ Trình phát radio:
 Enter: Phát trạm đã chọn.
@@ -158,7 +182,7 @@ Phím tắt tập tin nghe:
 Dưới đây là các phím tắt trong giao diện Trình phát nhạc (chỉ áp dụng cho tính năng "Lắng nghe tệp âm thanh"):
 Tập tin nghe:
 space: Phát / Tạm dừng
-s/d/f: thay đổi tốc độ (nhanh/bình thường/chậm).
+s/d/f: thay đổi tốc độ (chậm hơn/bình thường/nhanh hơn).
 home: đầu video
 end: Kết thúc video
 Từ 1 đến 9: Nhảy lên 10% thông qua 90% thời lượng video.
@@ -173,11 +197,12 @@ Control + Alt + L: Kích hoạt xem lời bài hát.
 Control + E: Mở bộ cân bằng.
 Thư mục nghe:
 n: tập tin tiếp theo
-B: Tệp trước đó
+Shift + B: Tệp trước đó
+B: Lưu dấu trang
 Control + Home: Tệp đầu tiên
 Control + End: Tệp cuối cùng
 space: Phát / Tạm dừng
-s/d/f: thay đổi tốc độ (nhanh/bình thường/chậm).
+s/d/f: thay đổi tốc độ (chậm hơn/bình thường/nhanh hơn).
 home: đầu video
 end: Kết thúc video
 Từ 1 đến 9: Nhảy lên 10% thông qua 90% thời lượng video.
@@ -192,7 +217,7 @@ Menu tùy chọn:
 Bạn có thể truy cập trong trình phát nhạc.
 Phát: Kích hoạt phát video.
 Phát âm thanh: Cho phép bạn nghe nhạc dưới dạng âm thanh.
-Tới kênh: Bạn có thể vào kênh You Tube chính thức.
+Đi tới kênh: Menu con gồm hai mục. Mở trong ứng dụng liệt kê video của kênh ngay trong phần mềm (nếu đang ở trình phát, trình phát sẽ đóng trước). Mở trong trình duyệt mở trang kênh bằng trình duyệt web.
 Tải xuống: Tải xuống video từ ống của bạn.
 Chọn định dạng: Bạn có thể chọn từ nhiều định dạng khác nhau.
 Chọn Bitrate: Bạn có thể chọn bitrate bạn muốn.
@@ -203,7 +228,7 @@ Không đánh số và tạo thư mục con
 Đánh số và tạo thư mục con
 Nút tải: Khi nhấn, kích hoạt tải xuống video.
 Nút Hủy: Hủy tải xuống hoặc đóng giao diện.
-Sao chép liên kết: Mở một hộp thoại nơi bạn chọn liên kết tiêu chuẩn (youtube.com/watch?v=...) hoặc liên kết ngắn (youtu.be/...) để sao chép và dán vào các công cụ chỉnh sửa. Sử dụng nút đóng hoặc ESC để đóng nó. Liên kết của SoundCloud và các trang web khác không có dạng ngắn, vì vậy chúng được sao chép (hoặc chia sẻ) ngay lập tức mà không có hộp thoại này.
+Sao chép liên kết: Mở một hộp thoại nơi bạn chọn liên kết tiêu chuẩn (youtube.com/watch?v=...) hoặc liên kết ngắn (youtu.be/...) để sao chép và dán vào các công cụ chỉnh sửa. Sử dụng nút đóng hoặc ESC để đóng nó. Liên kết của SoundCloud và các trang web khác không có dạng ngắn, vì vậy chúng được sao chép (hoặc chia sẻ) ngay lập tức mà không có hộp thoại này. Bàn phím: Ctrl+K sao chép liên kết tiêu chuẩn, Ctrl+Shift+K sao chép liên kết rút gọn mà không mở hộp thoại. Danh sách phát hoặc kênh chỉ có một liên kết nên được sao chép ngay.
 Thêm vào Hàng đợi: Thêm video vào hàng đợi phát.
 Chơi hàng đợi: Mở hàng đợi phát.
 Thêm vào hàng đợi tải xuống: Thêm video vào hàng đợi tải xuống.
@@ -224,6 +249,7 @@ Facebook.
 Khi bạn chọn một dịch vụ, một hộp thoại hỏi liên kết nào để chia sẻ: liên kết tiêu chuẩn (youtube.com/watch?v=...) hoặc liên kết ngắn (youtu.be/...). Sử dụng nút Hủy hoặc ESC để đóng nó mà không cần chia sẻ.
 Cài đặt
 Bạn có thể tùy chỉnh các tính năng yêu thích của mình trong phần Cài đặt này. Nhấn F1 trên bất kỳ tùy chọn nào để nghe mô tả ngắn về nó.
+Nhấn Enter trong Cài đặt để kích hoạt nút OK và lưu các thay đổi.
 Tab Chung
 Tab này sẽ cung cấp cho bạn một vài tùy chọn:
 Ngôn ngữ ứng dụng (yêu cầu khởi động lại): Bạn có thể chọn ngôn ngữ dễ hiểu nhất.
@@ -236,6 +262,18 @@ Tắt âm thanh trong ứng dụng: Nếu bạn cảm thấy quá không hài l�
 Hiển thị logo khi ứng dụng bắt đầu: Nếu được chọn, âm thanh của logo sẽ được bật và tắt nếu bạn bỏ chọn nó.
 Hãy nhớ nơi tôi dừng lại trong mỗi tệp âm thanh (Resume): Khi bạn mở lại tệp âm thanh từ máy tính, nó tiếp tục từ nơi bạn dừng lại. Mỗi tập tin ghi nhớ vị trí riêng của nó.
 Hiển thị giấy phép khi bắt đầu ứng dụng: Khi được chọn, giấy phép được xác nhận mỗi khi ứng dụng bắt đầu: Âm thanh cửa được phát và bạn nghe thấy giấy phép được chấp nhận. Khi bị xóa, âm thanh cửa không được phát và ứng dụng sẽ mở ngay lập tức.
+SponsorBlock: tự động bỏ qua những đoạn đã được đánh dấu trong video YouTube, cả khi xem video lẫn khi phát dưới dạng âm thanh. Tính năng này mặc định tắt. Khi bật lên, bạn chọn được loại đoạn cần bỏ qua (mặc định cả năm loại đều được chọn).
+Bật SponsorBlock (Tự động bỏ qua đoạn tài trợ): Bật hoặc tắt tính năng (mặc định tắt). Khi tắt, sáu tùy chọn bên dưới được ẩn đi.
+Tài trợ: Quảng cáo trả phí được lồng trong video.
+Mở đầu: Phần giới thiệu hoặc hoạt ảnh mở đầu dài.
+Kết thúc: Màn hình cuối và phần ghi công.
+Tự quảng bá: Hàng hóa và kênh phụ của người làm video.
+Tương tác: Lời nhắc bấm thích hoặc đăng ký.
+Khi bỏ chọn tùy chọn cuối, mỗi đoạn chỉ bị bỏ qua một lần trong lượt phát, nên bạn có thể tua lùi để nghe lại. Thay đổi có hiệu lực từ video tiếp theo bạn phát.
+Vẫn bỏ qua sau khi tua hoặc ấn Home (mặc định bật): các đoạn đã đánh dấu vẫn được bỏ qua sau khi bạn tua hoặc ấn Home. Tua lùi vào một đoạn sẽ nhảy về ngay trước đoạn đó.
+Danh sách đoạn lấy từ máy chủ công cộng miễn phí của SponsorBlock, nên không cần server riêng. Dữ liệu do cộng đồng đóng góp, nên có video chưa được đánh dấu đoạn nào. Mã của video bạn phát được gửi đến máy chủ đó.
+Sử dụng dữ liệu SponsorBlock theo giấy phép CC BY-NC-SA 4.0 từ https://sponsor.ajay.app/
+Giấy phép này chỉ áp dụng cho dữ liệu SponsorBlock, tách biệt với giấy phép của phần mềm.
 Tab Trình phát
 Trong tab này sẽ có một số tùy chọn được sử dụng cho trình phát nhạc:
 Thiết bị đầu ra âm thanh: Chọn thiết bị âm thanh (loa, tai nghe ...) mà người chơi sử dụng.
@@ -252,11 +290,17 @@ Sau khi kết thúc video: Chọn những gì người chơi làm khi video kế
 Đóng trình phát: Đóng cửa sổ trình phát.
 Phát lại video: Phát lại cùng một video.
 Không làm gì cả: Người chơi vẫn mở và không có gì xảy ra.
+Video kế tiếp: Phát video tiếp theo trong danh sách.
+Tự động phát bài tiếp theo: Bài tiếp theo tự phát (giống phím N trong trình phát).
+Lặp lại: Bài hiện tại được phát lại mỗi khi kết thúc (giống phím R). Lặp lại và tự động phát bài tiếp theo được ưu tiên hơn mục Sau khi kết thúc video.
 Khoảng thời gian chuyển tiếp nhanh (giây): Phím mũi tên phải nhảy về phía trước bao nhiêu giây.
 Rewind Interval (giây): Phím mũi tên bên trái nhảy ngược lại bao nhiêu giây.
 Tiếp tục xem (Tiếp tục từ vị trí cuối cùng): Khi bạn mở lại video, video tiếp tục từ nơi bạn dừng lại.
 Lưu lịch sử xem: Ghi lại các video bạn xem để chúng xuất hiện trong lịch sử xem.
+Lưu mức âm lượng: Mặc định không chọn. Khi chọn, âm lượng bạn chỉnh được giữ cho lần mở sau; khi không chọn, bấm Ok sẽ đưa âm lượng về 100% ngay và mỗi lần mở cũng là 100%.
+Thứ tự lịch sử xem: Chỉ hiện khi đã chọn Lưu lịch sử xem. Chọn video xem gần nhất nằm ở đầu (mặc định) hay ở cuối danh sách.
 Lưu lịch sử tìm kiếm: Giữ từ khóa tìm kiếm của bạn để chúng xuất hiện trong lịch sử tìm kiếm.
+Thứ tự lịch sử tìm kiếm: Chỉ hiện khi đã chọn Lưu lịch sử tìm kiếm. Chọn lượt tìm kiếm gần nhất nằm ở đầu (mặc định) hay ở cuối danh sách.
 Nút phát hành động: Chọn trình phát nào sẽ mở khi bạn nhấn nút phát.
 Chơi với trình phát mặc định của máy tính: Mở video trong trình phát media được cài đặt trên máy tính của bạn.
 Chơi với trình phát mặc định của ứng dụng: Phát bên trong trình phát riêng của ứng dụng.
@@ -286,6 +330,7 @@ Tỷ lệ mẫu: Chọn tốc độ lấy mẫu, hoặc giữ mức mà trạm s
 Tự động dừng ghi sau (phút, 0 = không bao giờ): quá trình ghi sẽ tự dừng lại sau nhiều phút này.
 Âm lượng ghi (0-100): Bản ghi âm có độ ồn lớn như thế nào. 100 là thể tích đầy đủ của trạm.
 Tab Tìm kiếm
+Thêm số thứ tự trước các mục trong danh sách: mặc định tắt. Khi bật, các mục bắt đầu bằng 1., 2., 3. Khi tắt, bạn có thể nhảy tới một mục bằng cách gõ chữ cái đầu.
 Trong tab này, bạn có thể tùy chỉnh cài đặt tìm kiếm:
 Tự động tìm kiếm sau khi nhập giọng: Tìm kiếm ngay sau khi bạn nói xong mà không cần nhấn nút tìm kiếm.
 Bật gõ âm thanh trong hộp tìm kiếm: Phát âm thanh cho mỗi phím bạn nhập vào các hộp tìm kiếm (cửa sổ tìm kiếm và podcast).
@@ -314,3 +359,4 @@ Nếu bạn muốn cung cấp phản hồi, bạn có thể liên hệ với tô
 Điện thoại: 0366934510
 Email: https://mail.google.com/mail/u/0/?fs=1&tf=cm&source=mailto&to=vodinhhungtnlg@gmail.com
 Facebook: https://www.facebook.com/profile.php?id=100083295244149
+Phát video toàn màn hình (Cài đặt > Trình phát, mặc định tắt): video mở toàn màn hình. Ctrl + Shift + F trong trình phát cũng bật hoặc tắt tùy chọn này.

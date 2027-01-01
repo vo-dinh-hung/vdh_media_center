@@ -283,6 +283,7 @@ Func _Seek_Key($iDir, $fStep)
     Local $fEnd = ($g_iSeekRun > 0) ? $fLen - 3 : $fLen
     If $iDir > 0 And $fLen > 0 And $fTarget > $fEnd Then $fTarget = $fEnd
     If $fTarget < 0 Then $fTarget = 0
+    $fTarget = _SB_SeekTarget(Int($fTarget * 1000), $iDir < 0) / 1000
 
     $g_iSeekTarget = Int($fTarget * 1000)
     $g_bSeekPending = True
@@ -349,6 +350,7 @@ Func _VLC_Direct_SetTime($iMS)
     If Not $oVLC_Player Then Return
     $iMS = Int($iMS)
     If $iMS < 0 Then $iMS = 0
+    If $g_iSBCount > 0 Then $iMS = _SB_SeekTarget($iMS, $iMS < _VLC_Direct_GetSeekBase())
     If _SeekCache_Switch($iMS) Then Return
     $g_iSeekFrom = _VLC_Direct_GetTime()
     $g_bSeekPending = False
@@ -368,13 +370,13 @@ Func _SeekCache_Start($aParts)
     If Not @error Then
         If Number($aSize[0]) > 300 * 1024 * 1024 Then Return
     EndIf
-    Local $sDir = @ScriptDir & "\cache"
+    Local $sDir = $CACHE_DIR
     DirCreate($sDir)
     FileDelete($sDir & "\seek_*")
     Local $sExt = StringInStr($sUrl, "audio%2Fwebm") ? ".webm" : ".m4a"
     $g_sSeekCacheFile = $sDir & "\seek_" & @AutoItPID & "_" & @MSEC & Random(1000, 9999, 1) & $sExt
     $g_sSeekCacheUrl = $sUrl
-    Local $sCmd = $YT_DLP_EXE & ' --ignore-config --quiet --no-warnings --no-check-certificate --no-mtime --fixup never --socket-timeout 10 --http-chunk-size 10M -o "' & $g_sSeekCacheFile & '" -- "' & $sUrl & '"'
+    Local $sCmd = $YT_DLP_EXE & ' --ignore-config --quiet --no-warnings --no-check-certificate --no-mtime --fixup never --socket-timeout 10 --http-chunk-size 10M -o "' & $g_sSeekCacheFile & '" -- ' & _QArg($sUrl)
     $g_iSeekCachePid = Run($sCmd, @ScriptDir, @SW_HIDE)
     If @error Then $g_iSeekCachePid = 0
 EndFunc
@@ -449,11 +451,16 @@ Func _VLC_Direct_SetVolume($iVol)
     DllCall($hVLC_Dll, "int:cdecl", "libvlc_audio_set_volume", "ptr", $oVLC_Player, "int", _VolumeUIToVLC($iVol))
 EndFunc
 
+Func _Volume_Save()
+    If $g_bRememberVolume Then IniWrite($CONFIG_FILE, "Settings", "Volume", String($g_iAppVolume))
+EndFunc
+
 Func _StepAppVolume($iDirection)
     $g_iAppVolume += $iDirection * 5
     If $g_iAppVolume > 100 Then $g_iAppVolume = 100
     If $g_iAppVolume < 0 Then $g_iAppVolume = 0
     _VLC_Direct_SetVolume($g_iAppVolume)
+    _Volume_Save()
     _ReportStatus(_TF("Volume: {1}%", $g_iAppVolume), True)
 EndFunc
 
@@ -832,25 +839,47 @@ For $iMsg In $aGlobalMsgs
     DllCall("user32.dll", "bool", "ChangeWindowMessageFilter", "uint", $iMsg, "dword", 1)
 Next
 
-Global $version = "3.3"
-Global $YT_DLP_PATH = @ScriptDir & "\lib\yt-dlp.exe"
+Global $version = "3.4"
+; yt-dlp and Deno live in %APPDATA%\VDHMediaCenter\YouTube components
+Global $YT_COMPONENTS_DIR = @AppDataDir & "\VDHMediaCenter\YouTube components"
+Global $YT_DLP_PATH = $YT_COMPONENTS_DIR & "\yt-dlp.exe"
 Global $YT_TRANSCRIPT_EXE = @ScriptDir & "\lib\youtube_transcript.exe"
 Global $LYRICS_EXE_PATH = @ScriptDir & "\lib\lyrics.exe"
 
-Global $YT_DENO_PATH = @ScriptDir & "\lib\deno.exe"
+Global $YT_DENO_PATH = $YT_COMPONENTS_DIR & "\deno.exe"
 Global $YT_NODE_PATH = @ScriptDir & "\lib\node.exe"
-Global $YT_JS_RUNTIME_ARG = ""
-If FileExists($YT_DENO_PATH) Then
-    $YT_JS_RUNTIME_ARG = ' --js-runtimes "deno:' & $YT_DENO_PATH & '"'
-ElseIf FileExists($YT_NODE_PATH) Then
-    $YT_JS_RUNTIME_ARG = ' --js-runtimes "node:' & $YT_NODE_PATH & '"'
-ElseIf _YT_IsInPath("deno.exe") Then
-    $YT_JS_RUNTIME_ARG = ' --js-runtimes deno'
-ElseIf _YT_IsInPath("node.exe") Then
-    $YT_JS_RUNTIME_ARG = ' --js-runtimes node'
-EndIf
+Global $YT_JS_RUNTIME_ARG = "", $YT_DLP_EXE = ""
+_YT_MigrateComponents()
+_YT_BuildCommand()
 
-Global $YT_DLP_EXE = '"' & $YT_DLP_PATH & '"' & $YT_JS_RUNTIME_ARG
+Func _YT_BuildCommand()
+    $YT_JS_RUNTIME_ARG = ""
+    If FileExists($YT_DENO_PATH) Then
+        $YT_JS_RUNTIME_ARG = ' --js-runtimes "deno:' & $YT_DENO_PATH & '"'
+    ElseIf FileExists($YT_NODE_PATH) Then
+        $YT_JS_RUNTIME_ARG = ' --js-runtimes "node:' & $YT_NODE_PATH & '"'
+    ElseIf _YT_IsInPath("deno.exe") Then
+        $YT_JS_RUNTIME_ARG = ' --js-runtimes deno'
+    ElseIf _YT_IsInPath("node.exe") Then
+        $YT_JS_RUNTIME_ARG = ' --js-runtimes node'
+    EndIf
+    ; yt-dlp is no longer next to ffmpeg.exe, so always tell it where ffmpeg is.
+    $YT_DLP_EXE = '"' & $YT_DLP_PATH & '"' & $YT_JS_RUNTIME_ARG & ' --ffmpeg-location "' & @ScriptDir & '\lib"'
+EndFunc
+
+; Moves the copies that older versions kept in the lib folder.
+Func _YT_MigrateComponents()
+    Local $aNames[2] = ["yt-dlp.exe", "deno.exe"]
+    For $sName In $aNames
+        Local $sOld = @ScriptDir & "\lib\" & $sName, $sNew = $YT_COMPONENTS_DIR & "\" & $sName
+        If Not FileExists($sOld) Then ContinueLoop
+        If FileExists($sNew) And FileGetTime($sOld, 0, 1) <= FileGetTime($sNew, 0, 1) Then
+            FileDelete($sOld)
+        ElseIf Not FileMove($sOld, $sNew, 1 + 8) Then
+            FileCopy($sOld, $sNew, 1 + 8)
+        EndIf
+    Next
+EndFunc
 
 Func _YT_IsInPath($sExeName)
     Local $sResult = EnvGet("PATH")
@@ -918,23 +947,28 @@ Global $hSearchHistoryGui = 0
 Global $hPlayGui = 0, $oVLCCtrl = 0
 Global $g_hStatusLabel = 0, $g_lblPlayerInfo = 0, $g_lblAuto = 0, $g_lblRepeat = 0
 Global $g_lblTimeInfo = 0, $g_sLastTimeInfo = "", $g_lblHint = 0
+Global $menu_item_channel_web = -1, $hDummyAltShiftG = 0, $g_sOpenChan = "", $g_sOpenChanName = ""
 Global $menu_item_download = -1, $menu_item_channel = -1, $menu_item_browser = -1, $menu_item_copy = -1, $menu_item_desc = -1, $menu_item_comments = -1, $menu_item_transcript = -1, $menu_item_fav = -1, $menu_item_goto = -1, $menu_share_telegram = -1, $menu_share_facebook = -1, $menu_item_sleeptimer = -1, $menu_item_fileinfo = -1
 Global $menu_item_add_col = -1, $menu_item_remove_col = -1
 Global $g_fSelectionStart = -1, $g_fSelectionEnd = -1
+Global $g_bABLoop = False, $hDummyL = 0
+; Where the next playback starts (set when a bookmark is opened) and the real title of an online item.
+Global $g_iStartAtMS = 0, $g_sBookmarkTitle = ""
 Global $g_fPitch = 1.0
-Global $g_bCinemaMode = False
+Global $g_bCinemaMode = False ; loaded from the settings file below
 Global $g_iOriginalX, $g_iOriginalY, $g_iOriginalW, $g_iOriginalH
 Global $hDummySpace, $hDummyEnter, $hDummyN, $hDummyUp, $hDummyDown, $hDummyLeft, $hDummyRight, $hDummyAltO
 Global $hDummyCtrlLeft, $hDummyCtrlRight, $hDummyCtrlT, $hDummyCtrlShiftT, $hDummyHome, $hDummyEnd
 Global $hDummyI
 Global $hDummyC
 Global $hDummy1, $hDummy2, $hDummy3, $hDummy4, $hDummy5, $hDummy6, $hDummy7, $hDummy8, $hDummy9, $hDummyP
-Global $hDummyR, $hDummyRemaining, $hDummyShiftN, $hDummyShiftB, $hDummyCtrlW, $hDummyMinus, $hDummyEqual, $hDummyS, $hDummyD, $hDummyF, $hDummyCtrlShiftE, $hDummyEsc, $hDummyG, $hDummyApps, $hDummyBracketLeft, $hDummyBracketRight, $hDummyCtrlS, $hDummyCtrlK, $hDummyCtrlC, $hDummyCtrlShiftC, $hDummyCtrlShiftD, $hDummyAltB, $hDummyAltG, $hDummyAltLeft, $hDummyAltRight
+Global $hDummyR, $hDummyRemaining, $hDummyShiftN, $hDummyShiftB, $hDummyCtrlW, $hDummyMinus, $hDummyEqual, $hDummyS, $hDummyD, $hDummyF, $hDummyCtrlShiftE, $hDummyEsc, $hDummyG, $hDummyApps, $hDummyBracketLeft, $hDummyBracketRight, $hDummyCtrlS, $hDummyCtrlK, $hDummyCtrlShiftK, $hDummyCtrlC, $hDummyCtrlShiftC, $hDummyCtrlShiftD, $hDummyAltB, $hDummyAltG, $hDummyAltLeft, $hDummyAltRight
 Global $hDummyB
 Global $hDummyCtrlHome, $hDummyCtrlEnd
 Global $hDummyCtrlAltT
 Global $hDummyCtrlAltL
 Global $hDummyEq
+Global $hDummyEqCycle = 0, $hDummyEqPrev = 0, $hDummyVoicePrev = 0
 Global $menu_item_lyrics = -1
 Global $g_aQueueIds[1] = [""], $g_aQueueTitles[1] = [""], $g_iQueueCount = 0
 Global $menu_item_queue_add = -1, $menu_item_queue_view = -1
@@ -964,11 +998,32 @@ DirCreate($LOG_DIR)
 _AppLog_Start()
 
 Global $FAVORITES_FILE = $SETTINGS_DIR & "\favorites.dat"
+Global $BOOKMARKS_FILE = $SETTINGS_DIR & "\bookmarks.dat"
 Global $HISTORY_FILE = $SETTINGS_DIR & "\watch_history.dat"
 Global $SEARCH_HISTORY_FILE = $SETTINGS_DIR & "\search_history.dat"
 Global $CONFIG_FILE = $SETTINGS_DIR & "\settings.ini"
 Global $COLLECTIONS_DIR = $SETTINGS_DIR & "\Collections"
 Global $PLAYBACK_POSITIONS_FILE = $SETTINGS_DIR & "\playback_positions.dat"
+Global $CACHE_DIR = $SETTINGS_DIR & "\cache"
+Global $STREAM_CACHE_FILE = $CACHE_DIR & "\stream_cache.dat"
+_MigrateCache()
+; The link being played. It is written to the cache only after it has really been heard.
+Global $g_sPendKey = "", $g_sPendLinks = "", $g_sPendTitle = "", $g_sPendClient = "", $g_iPendStart = -1
+; Background lookup of the video link while a link is being heard as audio
+Global $g_iPrePid = 0, $g_sPreID = "", $g_sPreTitle = "", $g_sPreClient = "", $g_sPreOut = ""
+OnAutoItExitRegister("_Prefetch_Stop")
+
+; Move the file saved under the old, misspelled name into the cache folder and remove the old cache folder beside the program
+Func _MigrateCache()
+    DirCreate($CACHE_DIR)
+    Local $sOld = $SETTINGS_DIR & "\stream_cash.dat"
+    If FileExists($sOld) Then
+        FileMove($sOld, $STREAM_CACHE_FILE)
+        FileDelete($sOld)
+    EndIf
+    FileDelete(@ScriptDir & "\cache\seek_*")
+    DirRemove(@ScriptDir & "\cache") ; only removes the folder if it is empty
+EndFunc
 
 Func _MigrateFiles()
     Local $aFilesToMove[5] = ["settings.ini", "favorites.dat", "watch_history.dat", "search_history.dat", "playback_positions.dat"]
@@ -1036,6 +1091,20 @@ Global $g_bShowLicenseConfirm = IniRead($CONFIG_FILE, "Settings", "ShowLicenseCo
 Global $g_bShowLogo = IniRead($CONFIG_FILE, "Settings", "ShowLogo", "true") == "true"
 Global $g_bSaveHistory = IniRead($CONFIG_FILE, "Settings", "SaveHistory", "true") == "true"
 Global $g_bSaveSearchHistory = IniRead($CONFIG_FILE, "Settings", "SaveSearchHistory", "true") == "true"
+; Watch History display order: 0 = newest at the top (default), 1 = newest at the bottom
+Global $g_iHistoryOrder = Int(IniRead($CONFIG_FILE, "Settings", "HistoryOrder", "0"))
+If $g_iHistoryOrder <> 1 Then $g_iHistoryOrder = 0
+; Search History display order, same values as above
+Global $g_iSearchHistoryOrder = Int(IniRead($CONFIG_FILE, "Settings", "SearchHistoryOrder", "0"))
+If $g_iSearchHistoryOrder <> 1 Then $g_iSearchHistoryOrder = 0
+; Off by default: every start uses 100%. On: start with the last volume the user set
+$g_bCinemaMode = IniRead($CONFIG_FILE, "Settings", "FullScreen", "false") == "true"
+Global $g_bRememberVolume = IniRead($CONFIG_FILE, "Settings", "RememberVolume", "false") == "true"
+If $g_bRememberVolume Then
+    $g_iAppVolume = Int(IniRead($CONFIG_FILE, "Settings", "Volume", "100"))
+    If $g_iAppVolume > 100 Then $g_iAppVolume = 100
+    If $g_iAppVolume < 0 Then $g_iAppVolume = 0
+EndIf
 Global $g_iUpdateBytesRead = 0
 Global $g_iUpdateFileSize = 0
 Global $g_iUpdatePct = 0
@@ -1053,6 +1122,10 @@ Global $g_bVoiceAutoSearch = IniRead($CONFIG_FILE, "Settings", "VoiceAutoSearch"
 Global $g_bAutoPlay = IniRead($CONFIG_FILE, "Settings", "AutoPlay", "false") == "true"
 Global $g_bRepeat = IniRead($CONFIG_FILE, "Settings", "Repeat", "false") == "true"
 Global $g_sSearchFilter = IniRead($CONFIG_FILE, "Settings", "SearchFilter", "No Filter")
+; Names saved by older versions
+If $g_sSearchFilter = "lives" Then $g_sSearchFilter = "Live streams"
+If $g_sSearchFilter = "upload date" Then $g_sSearchFilter = "Most recent"
+Global $g_iSearchOffset = 0 ; how many YouTube results have been requested, including filtered-out ones
 Global $g_sDownloadPath = IniRead($CONFIG_FILE, "Settings", "DownloadPath", @ScriptDir & "\download")
 If StringStripWS($g_sDownloadPath, 3) = "" Then $g_sDownloadPath = @ScriptDir & "\download"
 Global $PLAYBACK_POSITIONS_FILE = $SETTINGS_DIR & "\playback_positions.dat"
@@ -1073,6 +1146,14 @@ If $g_iAutoPanPeriod < 1 Or $g_iAutoPanPeriod > 60 Then $g_iAutoPanPeriod = 8
 Global $g_iVoiceMode = Int(IniRead($CONFIG_FILE, "Settings", "VoiceEnhance", "0"))
 If $g_iVoiceMode < 0 Or $g_iVoiceMode > 2 Then $g_iVoiceMode = 0
 Global $g_bAnnounceChapters = IniRead($CONFIG_FILE, "Settings", "AnnounceChapters", "true") == "true"
+Global $g_bSBEnabled = IniRead($CONFIG_FILE, "Settings", "SponsorBlock", "false") == "true"
+Global $g_bSBSponsor = IniRead($CONFIG_FILE, "Settings", "SBSponsor", "true") == "true"
+Global $g_bSBIntro = IniRead($CONFIG_FILE, "Settings", "SBIntro", "true") == "true"
+Global $g_bSBOutro = IniRead($CONFIG_FILE, "Settings", "SBOutro", "true") == "true"
+Global $g_bSBSelfPromo = IniRead($CONFIG_FILE, "Settings", "SBSelfPromo", "true") == "true"
+Global $g_bSBInteraction = IniRead($CONFIG_FILE, "Settings", "SBInteraction", "true") == "true"
+Global $g_bSBAlwaysSkip = IniRead($CONFIG_FILE, "Settings", "SBAlwaysSkip", "true") == "true"
+Global $g_aSB[1][4], $g_iSBCount = 0, $g_hSBInet = 0, $g_sSBFile = "", $g_hSBTimer = 0
 Global $g_sSearchSource = IniRead($CONFIG_FILE, "Settings", "SearchSource", "YouTube")
 If $g_sSearchSource <> "YouTube" And $g_sSearchSource <> "SoundCloud" Then $g_sSearchSource = "YouTube"
 Global $g_aChapT[1] = [0], $g_aChapN[1] = [""], $g_iChapCount = 0, $g_iChapCur = -1
@@ -1084,6 +1165,10 @@ Global $PODCAST_PLAYED_FILE = $SETTINGS_DIR & "\podcast_played.dat"
 
 Global $YT_SUBS_FILE = $SETTINGS_DIR & "\youtube_subs.dat"
 Global $SUB_NOTIFIED_FILE = $SETTINGS_DIR & "\subs_notified.dat"
+Global $g_bNewContent = False, $g_iNewPodShow = 0, $g_iNewYTShow = 0
+Global $g_aNewVidId[301], $g_aNewVidTitle[301], $g_aNewVidType[301], $g_iNewVid = 0
+Global $g_bUpdMusic = False
+Global $g_bListNumbers = IniRead($CONFIG_FILE, "Settings", "ListNumbers", "false") == "true"
 Global $g_bCheckSubsOnStart = IniRead($CONFIG_FILE, "Settings", "CheckSubsOnStart", "true") == "true"
 Global $g_oSubNew = 0
 Global $g_aSubJobs[1][4], $g_iSubJobN = 0, $g_iSubJobI = 0, $g_iSubPid = 0, $g_bSubData = Binary(""), $g_hSubTimer = 0
@@ -1135,7 +1220,7 @@ Global $g_bSleepFading = False, $g_hSleepFadeTimer = 0
 
 Global $g_bDLSoundWanted = False, $g_bDLSoundOn = False, $g_bDLSoundReal = False, $g_hDLSoundAt = 0, $g_iDLSoundDelay = 0
 Global $g_iHKCount = 0
-Global $g_aHK[80][8], $g_aHKWork[80], $g_aHKListIdx[1]
+Global $g_aHK[100][8], $g_aHKWork[100], $g_aHKListIdx[1]
 Global $g_aHKFixedMain[2][2]
 _HK_Init()
 
@@ -1301,10 +1386,6 @@ If Not FileExists($g_sDownloadPath) Then DirCreate($g_sDownloadPath)
 If Not FileExists($g_sRadioRecPath) Then DirCreate($g_sRadioRecPath)
 _RadioRec_CleanupTemp()
 
-If Not FileExists($YT_DLP_PATH) Then
-    _MsgLog(16, _T("Error"), _T("The file lib\yt-dlp.exe does not exist!") & @CRLF & _T("Please double-check the lib folder."))
-EndIf
-
 If $g_bShowLicenseConfirm Then
     If IniRead($CONFIG_FILE, "License", "Accepted", "false") = "true" Then
         _NVDA_Speak(_T("License accepted. You have already accepted the license."))
@@ -1345,7 +1426,7 @@ If $g_bShowLogo Then
     GUIDelete($lding)
 EndIf
 
-$mainform = GUICreate(_TF("VDHMediaCenter version{1}", $version), 300, 630, -1, -1, BitOR($WS_CAPTION, $WS_POPUP, $WS_SYSMENU))
+$mainform = GUICreate(_TF("VDHMediaCenter version{1}", $version), 300, 667, -1, -1, BitOR($WS_CAPTION, $WS_POPUP, $WS_SYSMENU))
 Local $hSysMenuMain = DllCall("user32.dll", "handle", "GetSystemMenu", "hwnd", $mainform, "bool", 0)
 If Not @error And IsArray($hSysMenuMain) Then DllCall("user32.dll", "bool", "EnableMenuItem", "handle", $hSysMenuMain[0], "uint", 0xF060, "uint", 0x0001)
 GUISetBkColor($COLOR_BLUE)
@@ -1370,8 +1451,9 @@ Global $btn_Menu_Podcasts = GUICtrlCreateButton(_T("Podcasts (Alt+K)"), 50, 430,
 Global $btn_Menu_YTS = GUICtrlCreateButton(_T("YouTube Subscriptions (Alt+Y)"), 50, 467, 200, 34)
 Global $btn_Menu_Queue = GUICtrlCreateButton(_T("Play Queue (Alt+Q)"), 50, 504, 200, 34)
 Global $btn_Menu_DQ = GUICtrlCreateButton(_T("Download Queue (Alt+Z)"), 50, 541, 200, 34)
-Global $btn_Menu_FV = GUICtrlCreateButton(_T("Favorites (Alt+F)"), 10, 585, 100, 30)
-Global $btn_Menu_WS = GUICtrlCreateButton(_T("Watch History (Alt+W)"), 120, 585, 150, 30)
+Global $btn_Menu_BM = GUICtrlCreateButton(_T("Saved Bookmarks (Alt+M)"), 50, 578, 200, 34)
+Global $btn_Menu_FV = GUICtrlCreateButton(_T("Favorites (Alt+F)"), 10, 622, 100, 30)
+Global $btn_Menu_WS = GUICtrlCreateButton(_T("Watch History (Alt+W)"), 120, 622, 150, 30)
 
 Global $menu_main = GUICtrlCreateMenu(_T("Preferences"))
 Global $menu_settings = GUICtrlCreateMenuItem(_T("Settings... (Ctrl+Shift+S)"), $menu_main)
@@ -1382,6 +1464,7 @@ Global $menu_about = GUICtrlCreateMenuItem(_T("About..."), $menu_help)
 Global $menu_website = GUICtrlCreateMenuItem(_T("Visit &Website..."), $menu_help)
 Global $menu_readme = GUICtrlCreateMenuItem(_T("Readme... (F1)"), $menu_help)
 Global $menu_contact = GUICtrlCreateMenuItem(_T("Contact..."), $menu_help)
+Global $menu_get_components = GUICtrlCreateMenuItem(_T("&Download YouTube Components..."), $menu_help)
 Global $menu_updates = GUICtrlCreateMenu(_T("&Updates"), $menu_help)
 Global $menu_Update_app = GUICtrlCreateMenuItem(_T("Check &application updates..."), $menu_updates)
 Global $menu_update_ytdlp = GUICtrlCreateMenuItem(_T("Check &YouTube components updates..."), $menu_updates)
@@ -1532,6 +1615,7 @@ _HK_SetHandle("main_podcasts", $btn_Menu_Podcasts, $btn_Menu_Podcasts)
 _HK_SetHandle("main_yt_subs", $btn_Menu_YTS, $btn_Menu_YTS)
 _HK_SetHandle("main_queue", $btn_Menu_Queue, $btn_Menu_Queue)
 _HK_SetHandle("main_dq", $btn_Menu_DQ, $btn_Menu_DQ)
+_HK_SetHandle("main_bookmarks", $btn_Menu_BM, $btn_Menu_BM)
 _HK_SetHandle("main_fav", $btn_Menu_FV, $btn_Menu_FV)
 _HK_SetHandle("main_history", $btn_Menu_WS, $btn_Menu_WS)
 _HK_SetHandle("main_settings", $hDummySettings, $menu_settings)
@@ -1545,6 +1629,7 @@ _HK_ApplyMain()
 If $g_bAutoDetectLink Then _AutoDetectClipboardLink()
 _AddDefenderExclusion()
 _Recent_MigrateHistory()
+_YT_AskDownloadOnStartup()
 
 If $g_bAutoUpdate Or $g_bAutoUpdateYTDLP Then
     AdlibRegister("_CheckUpdatesSilently", 5000)
@@ -1553,6 +1638,10 @@ EndIf
 If $g_bCheckSubsOnStart Then AdlibRegister("_Sub_StartupCheck", 8000)
 
 While 1
+    If $g_bNewContent And Not $g_bSubWindowOpen Then
+        $g_bNewContent = False
+        _RunSubWindow("_ShowNewContentDialog")
+    EndIf
     Local $msg = GUIGetMsg()
 
     If $msg = $hDummyEnterMain Then
@@ -1566,6 +1655,8 @@ While 1
                 $msg = $btn_Menu_SC
             Case GUICtrlGetHandle($btn_Menu_CL)
                 $msg = $btn_Menu_CL
+            Case GUICtrlGetHandle($btn_Menu_BM)
+                $msg = $btn_Menu_BM
             Case GUICtrlGetHandle($btn_Menu_FV)
                 $msg = $btn_Menu_FV
             Case GUICtrlGetHandle($btn_Menu_WS)
@@ -1654,6 +1745,10 @@ While 1
             _GlobalSoundPlay("sounds/enter.wav", "system")
             _RunSubWindow("_ShowDownloadQueue")
 
+        Case $btn_Menu_BM
+            _GlobalSoundPlay("sounds/enter.wav", "system")
+            _RunSubWindow("_ShowBookmarks")
+
         Case $btn_Menu_FV
             _GlobalSoundPlay("sounds/enter.wav", "system")
             _RunSubWindow("_ShowFavorites")
@@ -1674,6 +1769,9 @@ While 1
         Case $menu_contact
             _GlobalSoundPlay("sounds/enter.wav", "system")
             _RunSubWindow("_Show_Contact_Window")
+        Case $menu_get_components
+            _GlobalSoundPlay("sounds/enter.wav", "system")
+            _YT_MenuDownloadComponents()
         Case $menu_update_ytdlp, $hDummyUpdateYTDLP
             _GlobalSoundPlay("sounds/enter.wav", "system")
             _Check_YTDLP_Update()
@@ -1705,7 +1803,7 @@ Func _CheckUpdatesSilently()
         EndIf
     EndIf
 
-    If $g_bAutoUpdateYTDLP Then
+    If $g_bAutoUpdateYTDLP And FileExists($YT_DLP_PATH) Then
         If Ping("github.com", 1000) > 0 Then
             _Check_YTDLP_Update(True)
         EndIf
@@ -1899,6 +1997,7 @@ Func _DL_TimeStatusText($iStartTimer, ByRef $aP)
 EndFunc
 
 Func _RunDownloadWithProgress($sCmd, $idProgress = -1, $idLabel = -1, $sWatchDir = "")
+    If Not _YT_Require() Then Return False
     Local $sFilesBefore = ""
     If $sWatchDir <> "" Then $sFilesBefore = _ListFilesRecursive($sWatchDir)
 
@@ -2393,7 +2492,7 @@ Func _ShowDownloader()
                     While StringRight($sFinalDownloadPath, 1) = "\" Or StringRight($sFinalDownloadPath, 1) = "/"
                         $sFinalDownloadPath = StringTrimRight($sFinalDownloadPath, 1)
                     WEnd
-                    Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' ' & $sExtraArgs & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- "' & $url & '"'
+                    Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' ' & $sExtraArgs & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- ' & _QArg($url)
                     Local $sDLSnapshot = _ListFilesRecursive($sFinalDownloadPath)
                     Local $bDLDone = _RunDownloadWithProgress($sCmd, $prog_dl, $lbl_dl_status, $sFinalDownloadPath)
                     If Not $bDLDone Then
@@ -2540,7 +2639,7 @@ EndFunc
 
 Func _Transcript_Fetch($sUrl, $hParent)
     Local $sOutput = @TempDir & "\VDHTranscript_" & @AutoItPID & "_" & TimerInit() & ".txt"
-    Local $sSafeUrl = StringReplace($sUrl, '"', "")
+    Local $sSafeUrl = StringRegExpReplace($sUrl, '["\x00-\x1F]', "")
     Local $sCmd = '"' & $YT_TRANSCRIPT_EXE & '" --url "' & $sSafeUrl & '" --output "' & $sOutput & '"'
 
     Local $sOut = "", $sError = ""
@@ -2744,9 +2843,9 @@ Func _ShowSearch()
 
     GUICtrlCreateLabel(_T("Filter:"), 10, 50, 80, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $cbo_filter = GUICtrlCreateCombo("", 100, 47, 210, 20, $CBS_DROPDOWNLIST)
-    GUICtrlSetTip(-1, _T("Select the search filter. Use the arrow keys to browse the list in alphabetical order"))
-    GUICtrlSetData(-1, _TL("4K|Channels|lives|Most viewed|No Filter|Playlist|Rating|Shorts|This Month|This Week|upload date|Video"), _T($g_sSearchFilter))
+    Local $cbo_filter = GUICtrlCreateCombo("", 100, 47, 210, 20, BitOR($CBS_DROPDOWNLIST, $WS_VSCROLL))
+    GUICtrlSetTip(-1, _T("Select the search filter. Use the arrow keys to browse the list; No Filter is first"))
+    GUICtrlSetData(-1, _TL("No Filter|Video|Shorts|Channels|Playlist|Movies|Live streams|Today|This Week|This Month|This Year|Under 4 minutes|4 - 20 minutes|Over 20 minutes|4K|HD|Subtitles|Creative Commons|Location|Most recent|Most viewed|Rating"), _T($g_sSearchFilter))
 
     GUICtrlCreateLabel(_T("Source:"), 10, 85, 80, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
@@ -3036,7 +3135,15 @@ Func _LoadSearchHistoryList($hListCtrl)
     FileClose($hFile)
     Local $aLines = StringSplit(StringStripCR($sContent), @LF)
 
-    For $i = $aLines[0] To 1 Step -1
+    ; Stored oldest first
+    Local $iFirst = $aLines[0], $iLast = 1, $iStep = -1
+    If $g_iSearchHistoryOrder = 1 Then
+        $iFirst = 1
+        $iLast = $aLines[0]
+        $iStep = 1
+    EndIf
+
+    For $i = $iFirst To $iLast Step $iStep
         If $aLines[$i] <> "" Then
             _GUICtrlListBox_AddString($hListCtrl, $aLines[$i])
         EndIf
@@ -3087,7 +3194,11 @@ Func _ShowSearchResultsWindow($sKeyword, $sFilter = "No Filter")
     Local $hDummyEndResults = GUICtrlCreateDummy()
     Local $hDummyEscResults = GUICtrlCreateDummy()
     Local $hDummyAppsResults = GUICtrlCreateDummy()
-    Local $aAccel[7][2] = [ _
+    Local $hDummyCopyResults = GUICtrlCreateDummy()
+    Local $hDummyCopyShortResults = GUICtrlCreateDummy()
+    Local $aAccel[9][2] = [ _
+        ["^k", $hDummyCopyResults], _
+        ["^+k", $hDummyCopyShortResults], _
         ["^{ENTER}", $hDummyAudio], _
         ["{ENTER}", $hDummyEnterResults], _
         ["{HOME}", $hDummyHomeResults], _
@@ -3127,6 +3238,8 @@ Func _ShowSearchResultsWindow($sKeyword, $sFilter = "No Filter")
                 If ControlGetHandle($hResultsGui, "", ControlGetFocus($hResultsGui)) = GUICtrlGetHandle($lst_results) Then
                     _ShowContextMenu(0)
                 EndIf
+            Case $hDummyCopyResults, $hDummyCopyShortResults
+                _Action_CopyLinkNow(_GUICtrlListBox_GetCurSel($lst_results), $nMsg = $hDummyCopyShortResults)
             Case $hDummyEnterResults
                 If ControlGetHandle($hResultsGui, "", ControlGetFocus($hResultsGui)) = GUICtrlGetHandle($lst_results) Then
                     Local $iSel = _GUICtrlListBox_GetCurSel($lst_results)
@@ -3166,6 +3279,7 @@ Func _ShowSearchResultsWindow($sKeyword, $sFilter = "No Filter")
 EndFunc
 
 Func _SearchYouTube($sKeyword, $bAppend)
+    If Not _YT_Require() Then Return
     $bIsSearching = True
 
     Local $hWaitGui = 0
@@ -3182,8 +3296,13 @@ Func _SearchYouTube($sKeyword, $bAppend)
         Sleep(1)
     EndIf
 
-    Local $iStart = _Ternary($bAppend, $iTotalLoaded + 1, 1)
-    Local $iFetch = 20
+    ; YouTube filters do not apply to SoundCloud
+    Local $sActive = _Ternary($g_sSearchSource = "YouTube", $g_sSearchFilter, "No Filter")
+    Local $bByDuration = ($sActive == "Under 4 minutes" Or $sActive == "4 - 20 minutes" Or $sActive == "Over 20 minutes")
+
+    Local $iStart = _Ternary($bAppend, $g_iSearchOffset + 1, 1)
+    ; Duration filters drop some results here, so ask for more at a time
+    Local $iFetch = _Ternary($bByDuration, 60, 20)
     Local $iEnd = $iStart + $iFetch - 1
 
     Local $sUrlKeyword = _URLEncode($sKeyword)
@@ -3197,20 +3316,38 @@ Func _SearchYouTube($sKeyword, $bAppend)
             $sSearchTarget = $sBaseUrl & '&sp=EgIQAg%3D%3D'
         Case "Playlist"
             $sSearchTarget = $sBaseUrl & '&sp=EgIQAw%3D%3D'
-        Case "lives"
+        Case "Live streams"
             $sSearchTarget = $sBaseUrl & '&sp=EgJAAQ%3D%3D'
         Case "Shorts"
             Local $sShortsKeyword = $sKeyword
             If Not StringInStr(StringLower($sKeyword), "shorts") Then $sShortsKeyword &= " shorts"
             $sSearchTarget = 'https://www.youtube.com/results?search_query=' & _URLEncode($sShortsKeyword) & '&sp=EgIYAQ%3D%3D'
+        Case "Movies"
+            $sSearchTarget = $sBaseUrl & '&sp=EgIQBA%3D%3D'
+        Case "Today"
+            $sSearchTarget = $sBaseUrl & '&sp=EgQIAhAB'
+        Case "This Year"
+            $sSearchTarget = $sBaseUrl & '&sp=EgQIBRAB'
+        Case "Under 4 minutes"
+            $sSearchTarget = $sBaseUrl & '&sp=EgQQARgB'
+        Case "4 - 20 minutes"
+            $sSearchTarget = $sBaseUrl & '&sp=EgQQARgD'
+        Case "Over 20 minutes"
+            $sSearchTarget = $sBaseUrl & '&sp=EgQQARgC'
+        Case "HD"
+            $sSearchTarget = $sBaseUrl & '&sp=EgIgAQ%3D%3D'
+        Case "Subtitles"
+            $sSearchTarget = $sBaseUrl & '&sp=EgIoAQ%3D%3D'
+        Case "Creative Commons"
+            $sSearchTarget = $sBaseUrl & '&sp=EgIwAQ%3D%3D'
+        Case "Location"
+            $sSearchTarget = $sBaseUrl & '&sp=EgO4AQE%3D'
         Case "This Week"
             $sSearchTarget = $sBaseUrl & '&sp=EgQIAxAB'
         Case "This Month"
             $sSearchTarget = $sBaseUrl & '&sp=EgQIBBAB'
         Case "4K"
             $sSearchTarget = $sBaseUrl & '&sp=EgJwAQ%3D%3D'
-        Case "upload date"
-            $sSearchTarget = $sBaseUrl & '&sp=CAI%3D'
         Case "Most viewed"
             $sSearchTarget = $sBaseUrl & '&sp=CAM%3D'
         Case "Rating"
@@ -3221,7 +3358,15 @@ Func _SearchYouTube($sKeyword, $bAppend)
 
     If $g_sSearchSource = "SoundCloud" Then $sSearchTarget = "scsearch" & $iEnd & ":" & $sKeyword
 
-    Local $sParams = '--flat-playlist --print-json --playlist-start ' & $iStart & ' --playlist-end ' & $iEnd & ' --no-warnings --encoding utf-8 -- "' & $sSearchTarget & '"'
+    Local $sTargets = _QArg($sSearchTarget)
+    Local $sExtraArgs = ''
+    If $sActive == "Most recent" Then
+        ; YouTube no longer sorts by date: collect videos from today, this week and this year, then sort them here
+        $sTargets = _QArg($sBaseUrl & '&sp=EgQIAhAB') & ' ' & _QArg($sBaseUrl & '&sp=EgQIAxAB') & ' ' & _QArg($sBaseUrl & '&sp=EgQIBRAB')
+        $sExtraArgs = ' --extractor-args "youtubetab:approximate_date"'
+    EndIf
+
+    Local $sParams = '--flat-playlist --print-json --playlist-start ' & $iStart & ' --playlist-end ' & $iEnd & $sExtraArgs & ' --no-warnings --encoding utf-8 -- ' & $sTargets
 
     Local $sFullCmd = $YT_DLP_EXE & ' ' & $sParams
     Local $iPID = Run($sFullCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
@@ -3249,8 +3394,14 @@ Func _SearchYouTube($sKeyword, $bAppend)
         $bEndReached = False
     EndIf
 
-    Local $iLoadedBefore = $iTotalLoaded
+    $g_iSearchOffset = $iEnd
+    Local $iRawCount = 0
+    Local $sSeenIds = "|"
     Local $aLines = StringSplit(StringStripCR($sOutput), @LF)
+    If $sActive == "Most recent" Then
+        _SortLinesByDate($aLines)
+        $bEndReached = True ; one sorted batch, nothing more to load
+    EndIf
 
     If $aLines[0] > 0 Then
         Local $sDefaultType = _Ternary(($g_sSearchFilter == "Playlist"), "playlist", "video")
@@ -3271,13 +3422,21 @@ Func _SearchYouTube($sKeyword, $bAppend)
             If $sLine = "" Then ContinueLoop
 
             Local $sIdMatch = StringRegExp($sLine, '"id":\s*"([^"]+)"', 3)
+            If IsArray($sIdMatch) Then
+                $iRawCount += 1
+                If $sActive == "Most recent" Then
+                    If StringInStr($sSeenIds, "|" & $sIdMatch[0] & "|", 1) Then ContinueLoop
+                    $sSeenIds &= $sIdMatch[0] & "|"
+                EndIf
+            EndIf
+            If $bByDuration And Not _DurationMatches($sLine, $sActive) Then ContinueLoop
             Local $sTitleMatch = StringRegExp($sLine, '"title":\s*"([^"]+)"', 3)
             Local $sDurMatch = StringRegExp($sLine, '"duration_string":\s*"([^"]+)"', 3)
             Local $sUploaderMatch = StringRegExp($sLine, '"uploader":\s*"([^"]+)"', 3)
             Local $sViewMatch = StringRegExp($sLine, '"view_count":\s*(\d+)', 3)
             If Not IsArray($sViewMatch) Then $sViewMatch = StringRegExp($sLine, '"view_count_text":\s*"([^"]+)"', 3)
             Local $sDateMatch = StringRegExp($sLine, '"upload_date":\s*"([^"]+)"', 3)
-            Local $sLiveMatch = StringInStr($sLine, '"is_live": true')
+            Local $sLiveMatch = StringInStr($sLine, '"is_live": true') Or StringInStr($sLine, '"live_status": "is_live"')
             Local $sTypeMatch = StringRegExp($sLine, '"_type":\s*"([^"]+)"', 3)
             Local $sFollowerMatch = StringRegExp($sLine, '"channel_follower_count":\s*(\d+)', 3)
 
@@ -3333,31 +3492,31 @@ Func _SearchYouTube($sKeyword, $bAppend)
                 Local $sDisplay = $sCurrentTitle
 
                 If $sCurrentType == "channel" Then
-                    $sDisplay &= " [Channel]"
-                    If $sCurrentFollowers <> "" Then $sDisplay &= " (" & $sCurrentFollowers & " followers)"
+                    $sDisplay &= " " & _T("[Channel]")
+                    If $sCurrentFollowers <> "" Then $sDisplay &= " " & _TF("({1} followers)", $sCurrentFollowers)
                 Else
-                    If $sCurrentLive == "True" Then $sDisplay = "[LIVE] " & $sDisplay
+                    If $sCurrentLive == "True" Then $sDisplay = _T("[LIVE]") & " " & $sDisplay
 
                     If $sCurrentDur <> "" And $sCurrentDur <> "NA" Then
                         Local $aTime = StringSplit($sCurrentDur, ":")
                         Local $sSpokenDur = ""
                         If $aTime[0] == 3 Then
-                            $sSpokenDur = Int($aTime[1]) & " hours, " & Int($aTime[2]) & " minutes and " & Int($aTime[3]) & " seconds"
+                            $sSpokenDur = _TF("{1} hours, {2} minutes and {3} seconds", Int($aTime[1]), Int($aTime[2]), Int($aTime[3]))
                         ElseIf $aTime[0] == 2 Then
-                            $sSpokenDur = Int($aTime[1]) & " minutes and " & Int($aTime[2]) & " seconds"
+                            $sSpokenDur = _TF("{1} minutes and {2} seconds", Int($aTime[1]), Int($aTime[2]))
                         Else
-                            $sSpokenDur = Int($sCurrentDur) & " seconds"
+                            $sSpokenDur = _TF("{1} seconds", Int($sCurrentDur))
                         EndIf
 
                         $sSpokenDur = StringRegExpReplace($sSpokenDur, "\b1 hours\b", "1 hour")
                         $sSpokenDur = StringRegExpReplace($sSpokenDur, "\b1 minutes\b", "1 minute")
                         $sSpokenDur = StringRegExpReplace($sSpokenDur, "\b1 seconds\b", "1 second")
 
-                        $sDisplay &= ", Duration: " & $sSpokenDur
+                        $sDisplay &= ", " & _TF("Duration: {1}", $sSpokenDur)
                     EndIf
 
                     If $sCurrentUp <> "" And $sCurrentUp <> "NA" Then
-                        $sDisplay &= ", By " & $sCurrentUp
+                        $sDisplay &= ", " & _TF("By {1}", $sCurrentUp)
                     EndIf
 
                     If $sCurrentViews <> "" And $sCurrentViews <> "NA" Then
@@ -3366,24 +3525,24 @@ Func _SearchYouTube($sKeyword, $bAppend)
                             While StringRegExp($sSpokenViews, '(\d+)(\d{3})')
                                 $sSpokenViews = StringRegExpReplace($sSpokenViews, '(\d+)(\d{3})', '\1,\2')
                             WEnd
-                            $sSpokenViews &= " views"
+                            $sSpokenViews = _TF("{1} views", $sSpokenViews)
                         Else
-                            $sSpokenViews = StringReplace($sSpokenViews, "K", " thousand")
-                            $sSpokenViews = StringReplace($sSpokenViews, "M", " million")
-                            $sSpokenViews = StringReplace($sSpokenViews, "B", " billion")
+                            $sSpokenViews = StringReplace($sSpokenViews, "K", " " & _T("thousand"))
+                            $sSpokenViews = StringReplace($sSpokenViews, "M", " " & _T("million"))
+                            $sSpokenViews = StringReplace($sSpokenViews, "B", " " & _T("billion"))
                             If Not StringInStr(StringLower($sSpokenViews), "view") Then
-                                $sSpokenViews &= " views"
+                                $sSpokenViews = _TF("{1} views", $sSpokenViews)
                             EndIf
                         EndIf
                         $sDisplay &= ", " & $sSpokenViews
                     EndIf
 
-                    If $g_sSearchFilter == "upload date" And $sCurrentDate <> "" And $sCurrentDate <> "NA" Then
+                    If $sActive == "Most recent" And $sCurrentDate <> "" And $sCurrentDate <> "NA" Then
                         Local $sFormattedDate = $sCurrentDate
                         If StringLen($sCurrentDate) == 8 Then
                             $sFormattedDate = StringMid($sCurrentDate, 7, 2) & "/" & StringMid($sCurrentDate, 5, 2) & "/" & StringLeft($sCurrentDate, 4)
                         EndIf
-                        $sDisplay &= ", uploaded on " & $sFormattedDate
+                        $sDisplay &= ", " & _TF("uploaded on {1}", $sFormattedDate)
                     EndIf
                 EndIf
 
@@ -3404,7 +3563,7 @@ Func _SearchYouTube($sKeyword, $bAppend)
         $iTotalLoaded = $iCount - 1
     EndIf
 
-    If $iTotalLoaded = $iLoadedBefore And $bAppend Then
+    If $iRawCount = 0 And $bAppend Then
         $bEndReached = True
     EndIf
 
@@ -3424,6 +3583,39 @@ Func _SearchYouTube($sKeyword, $bAppend)
     EndIf
 
     $bIsSearching = False
+EndFunc
+
+; True when the result's length fits the chosen duration filter (live streams have no length)
+Func _DurationMatches($sLine, $sFilter)
+    Local $aSec = StringRegExp($sLine, '"duration":\s*([0-9.]+)', 3)
+    If Not IsArray($aSec) Then Return False
+    Local $fSec = Number($aSec[0])
+    Switch $sFilter
+        Case "Under 4 minutes"
+            Return $fSec < 240
+        Case "4 - 20 minutes"
+            Return $fSec >= 240 And $fSec <= 1200
+        Case "Over 20 minutes"
+            Return $fSec > 1200
+    EndSwitch
+    Return True
+EndFunc
+
+; Sorts yt-dlp JSON lines newest first. $aLines[0] holds the count. Ties keep YouTube's order.
+Func _SortLinesByDate(ByRef $aLines)
+    If $aLines[0] < 2 Then Return
+    Local $aSort[$aLines[0]][2]
+    For $i = 1 To $aLines[0]
+        Local $aTime = StringRegExp($aLines[$i], '"timestamp":\s*(\d+)', 3)
+        Local $iTime = 0
+        If IsArray($aTime) Then $iTime = Number($aTime[0])
+        $aSort[$i - 1][0] = $iTime * 1000 + (999 - $i)
+        $aSort[$i - 1][1] = $aLines[$i]
+    Next
+    _ArraySort($aSort, 1)
+    For $i = 1 To $aLines[0]
+        $aLines[$i] = $aSort[$i - 1][1]
+    Next
 EndFunc
 
 Func _CheckAutoLoadMore()
@@ -3447,7 +3639,10 @@ Func _ShowContextMenu($bIsFavContext = False)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("&Play..."), 1001)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Play as &audio..."), 1002)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("&Download..."), 1003)
-    _GUICtrlMenu_AddMenuItem($hMenu, _T("Go to &channel..."), 1004)
+    Local $hSubMenu_Chan = _GUICtrlMenu_CreatePopup()
+    _GUICtrlMenu_AddMenuItem($hSubMenu_Chan, _T("Open in &app"), 1017)
+    _GUICtrlMenu_AddMenuItem($hSubMenu_Chan, _T("Open in &browser"), 1018)
+    _GUICtrlMenu_AddMenuItem($hMenu, _T("Navigate to the &channel"), -1, $hSubMenu_Chan)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Open in &Browser..."), 1005)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Copy Lin&k..."), 1006)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("View &Lyrics..."), 1009)
@@ -3513,8 +3708,8 @@ Func _ShowContextMenu($bIsFavContext = False)
             _PlayLoop($iIndex, True)
         Case 1003
             _ShowDownloadDialog($aSearchIds[$iIndex + 1], $sTitle, $hActiveGui)
-        Case 1004
-            _Action_GoChannel($iIndex)
+        Case 1017, 1018
+            _Chan_OpenIndex($iIndex, $iCmd = 1017)
         Case 1005
             _Action_OpenBrowser($iIndex)
         Case 1006
@@ -3570,18 +3765,39 @@ Func _URLEncode($sText)
     Return $sEncoded
 EndFunc
 
+Func _Action_CopyLinkNow($iIndex, $bShort)
+    If $iIndex < 0 Or $iIndex >= UBound($aSearchIds) - 1 Then Return
+    _CopyLinkNow($aSearchIds[$iIndex + 1], $bShort)
+EndFunc
+
 Func _Action_CopyLink($iIndex, $hParent = 0)
     If $iIndex < 0 Or $iIndex >= UBound($aSearchIds) - 1 Then Return
     _ShowCopyLinkDialog($aSearchIds[$iIndex + 1], $hParent)
 EndFunc
 
+; Keyboard shortcuts copy straight away; menus and buttons still use the dialog below.
+Func _CopyLinkNow($sID, $bShort)
+    $sID = StringStripWS($sID, 3)
+    If $sID = "" Then Return
+    If _ListPageLink($sID) <> "" Then $sID = _ListPageLink($sID)
+    ClipPut($bShort ? _VideoShortLink($sID) : _VideoLink($sID))
+    If _IsWebLink($sID) Then
+        _CopiedBox(_T("Link copied to clipboard"))
+    ElseIf $bShort Then
+        _CopiedBox(_T("Short link copied to clipboard"))
+    Else
+        _CopiedBox(_T("Standard link copied to clipboard"))
+    EndIf
+EndFunc
+
 Func _ShowCopyLinkDialog($sID, $hParent = 0)
     $sID = StringStripWS($sID, 3)
     If $sID = "" Then Return
+    If _ListPageLink($sID) <> "" Then $sID = _ListPageLink($sID)
 
     If _IsWebLink($sID) Then
         ClipPut($sID)
-        _ReportStatus(_T("Link copied to clipboard"))
+        _CopiedBox(_T("Link copied to clipboard"), $hParent)
         Return
     EndIf
 
@@ -3629,7 +3845,7 @@ Func _ShowCopyLinkDialog($sID, $hParent = 0)
                 EndIf
                 ClipPut($sLink)
                 GUICtrlSetData($lblStatus, $sDone)
-                _NVDA_Speak($sDone)
+                _CopiedBox($sDone, $hCopyGui)
         EndSwitch
     WEnd
 
@@ -3643,6 +3859,7 @@ EndFunc
 Func _ShowShareLinkDialog($sPlatform, $sID, $sTitle = "", $hParent = 0)
     $sID = StringStripWS($sID, 3)
     If $sID = "" Then Return
+    If _ListPageLink($sID) <> "" Then $sID = _ListPageLink($sID)
 
     If _IsWebLink($sID) Then
         _Share_Open($sPlatform, $sID, $sTitle)
@@ -3714,13 +3931,15 @@ Func _AddDefenderExclusion()
     Local $sDir = @ScriptDir
     If StringRight($sDir, 1) <> "\" Then $sDir &= "\"
 
-    Local $sCmd = 'powershell -Command "Add-MpPreference -ExclusionPath ''' & $sDir & '''" -WindowStyle Hidden'
+    Local $sCmd = 'powershell -Command "Add-MpPreference -ExclusionPath ''' & _PSQuote($sDir) & '''" -WindowStyle Hidden'
     Run($sCmd, @SystemDir, @SW_HIDE)
 EndFunc
 
 Func _Action_OpenBrowser($iIndex)
     If $iIndex < 0 Or $iIndex >= UBound($aSearchIds) - 1 Then Return
-    ShellExecute(_VideoLink($aSearchIds[$iIndex + 1]))
+    Local $sID = $aSearchIds[$iIndex + 1]
+    Local $sPage = _ListPageLink($sID)
+    _OpenWeb($sPage <> "" ? $sPage : _VideoLink($sID))
 EndFunc
 
 Func _Action_ShowDescription($iIndex)
@@ -3737,7 +3956,7 @@ Func _Action_ShowDescription($iIndex)
     GUISetBkColor(0xFFFFFF, $hWait)
     GUISetState(@SW_SHOW, $hWait)
 
-    Local $iPID = Run(@ComSpec & ' /c "' & $YT_DLP_EXE & ' --get-description --no-playlist --encoding utf-8 -- "' & $sID & '""', @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
+    Local $iPID = Run($YT_DLP_EXE & ' --get-description --no-playlist --encoding utf-8 -- ' & _QArg($sID), @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
     Local $bData = Binary("")
 
     While ProcessExists($iPID)
@@ -3773,43 +3992,9 @@ Func _Action_ShowComments($iIndex)
     EndIf
 
     Local $sUrl = _VideoLink($sID)
-    Run('"' & $COMMENTS_EXE_PATH & '" "' & $sUrl & '"')
+    Run('"' & $COMMENTS_EXE_PATH & '" ' & _QArg($sUrl))
 EndFunc
 
-Func _Action_GoChannel($iIndex)
-    If $iIndex < 0 Or $iIndex >= UBound($aSearchIds) - 1 Then Return
-    Local $sID = $aSearchIds[$iIndex + 1]
-
-    If _IsSoundCloudLink($sID) Then
-        ShellExecute(_SC_ArtistUrl($sID))
-        Return
-    EndIf
-
-    Local $hLoading = GUICreate(_T("Working..."), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), $hResultsGui)
-    GUICtrlCreateLabel(_T("Fetching channel information..."), 10, 25, 230, 20, $SS_CENTER)
-    GUISetBkColor(0xFFFFFF, $hLoading)
-    GUISetState(@SW_SHOW, $hLoading)
-
-    Local $pid_channel = Run(@ComSpec & ' /c "' & $YT_DLP_EXE & ' --print "https://www.youtube.com/channel/%(channel_id)s" --no-playlist -- "' & $sID & '""', @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
-    Local $sChannelUrl = ""
-    While ProcessExists($pid_channel)
-        $sChannelUrl &= StdoutRead($pid_channel)
-        GUIGetMsg()
-        Sleep(1)
-    WEnd
-    $sChannelUrl &= StdoutRead($pid_channel)
-    GUIDelete($hLoading)
-
-    $sChannelUrl = StringStripWS($sChannelUrl, 3)
-    Local $pattern = "(https://www\.youtube\.com/(channel/|@)[^ \r\n]+)"
-    Local $aMatch = StringRegExp($sChannelUrl, $pattern, 3)
-
-    If IsArray($aMatch) Then
-        ShellExecute($aMatch[0])
-    Else
-        _MsgLog(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."))
-    EndIf
-EndFunc
 
 Func _Queue_Add($sID, $sTitle)
     $sID = StringStripWS($sID, 3)
@@ -3865,7 +4050,7 @@ Func _Queue_FillList($idList)
     EndIf
     Local $sBatch = ""
     For $i = 1 To $g_iQueueCount
-        $sBatch &= $i & ". " & StringReplace($g_aQueueTitles[$i], "|", "/") & "|"
+        $sBatch &= _ListNum($i) & StringReplace($g_aQueueTitles[$i], "|", "/") & "|"
     Next
     GUICtrlSetData($idList, StringTrimRight($sBatch, 1))
 EndFunc
@@ -3920,34 +4105,6 @@ Func _Queue_MoveSelectedToFront($idList)
     Return True
 EndFunc
 
-Func _Queue_GoChannel($sID, $hParent)
-    If _IsSoundCloudLink($sID) Then
-        ShellExecute(_SC_ArtistUrl($sID))
-        Return
-    EndIf
-    Local $hLoading = GUICreate(_T("Working..."), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), $hParent)
-    GUICtrlCreateLabel(_T("Fetching channel information..."), 10, 25, 230, 20, $SS_CENTER)
-    GUISetBkColor(0xFFFFFF, $hLoading)
-    GUISetState(@SW_SHOW, $hLoading)
-
-    Local $pid_channel = Run(@ComSpec & ' /c "' & $YT_DLP_EXE & ' --print "https://www.youtube.com/channel/%(channel_id)s" --no-playlist -- "' & $sID & '""', @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
-    Local $sChannelUrl = ""
-    While ProcessExists($pid_channel)
-        $sChannelUrl &= StdoutRead($pid_channel)
-        GUIGetMsg()
-        Sleep(1)
-    WEnd
-    $sChannelUrl &= StdoutRead($pid_channel)
-    GUIDelete($hLoading)
-
-    $sChannelUrl = StringStripWS($sChannelUrl, 3)
-    Local $aMatch = StringRegExp($sChannelUrl, "(https://www\.youtube\.com/(channel/|@)[^ \r\n]+)", 3)
-    If IsArray($aMatch) Then
-        ShellExecute($aMatch[0])
-    Else
-        _MsgLog(16, _T("Error"), _T("Cannot get channel URL. The video might be from a deleted channel or restricted."), 0, $hParent)
-    EndIf
-EndFunc
 
 Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
     Local $iSel = _GUICtrlListBox_GetCurSel($idList) + 1
@@ -3961,7 +4118,10 @@ Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
         If $hParent = 0 Then _GUICtrlMenu_AddMenuItem($hMenu, _T("Play as &audio..."), 1002)
     EndIf
     _GUICtrlMenu_AddMenuItem($hMenu, _T("&Download..."), 1003)
-    _GUICtrlMenu_AddMenuItem($hMenu, _T("Go to &channel..."), 1004)
+    Local $hSubMenu_Chan = _GUICtrlMenu_CreatePopup()
+    _GUICtrlMenu_AddMenuItem($hSubMenu_Chan, _T("Open in &app"), 1017)
+    _GUICtrlMenu_AddMenuItem($hSubMenu_Chan, _T("Open in &browser"), 1018)
+    _GUICtrlMenu_AddMenuItem($hMenu, _T("Navigate to the &channel"), -1, $hSubMenu_Chan)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Open in &Browser..."), 1005)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Copy Lin&k..."), 1006)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("View &Lyrics..."), 1009)
@@ -3989,10 +4149,12 @@ Func _Queue_ContextMenu($idList, $hQueueGui, $hParent, $bAllowPlay)
             Return "PLAY_AUDIO"
         Case 1003
             _ShowDownloadDialog($sID, $sTitle, $hQueueGui)
-        Case 1004
-            _Queue_GoChannel($sID, $hQueueGui)
+        Case 1017
+            _Chan_OpenApp($sID, "", $hQueueGui)
+        Case 1018
+            _Chan_OpenBrowser($sID, $hQueueGui)
         Case 1005
-            ShellExecute(_VideoLink($sID))
+            _OpenWeb(_VideoLink($sID))
         Case 1006
             _ShowCopyLinkDialog($sID, $hQueueGui)
         Case 1009
@@ -4041,7 +4203,11 @@ Func _ShowPlayQueue($hParent = 0, $bAllowPlay = True)
     Local $hDummyAltUpQ = GUICtrlCreateDummy()
     Local $hDummyAltDownQ = GUICtrlCreateDummy()
     Local $hDummyAppsQ = GUICtrlCreateDummy()
-    Local $aAccelQ[7][2] = [ _
+    Local $hDummyCopyQ = GUICtrlCreateDummy()
+    Local $hDummyCopyShortQ = GUICtrlCreateDummy()
+    Local $aAccelQ[9][2] = [ _
+        ["^k", $hDummyCopyQ], _
+        ["^+k", $hDummyCopyShortQ], _
         ["{ENTER}", $hDummyEnterQ], _
         ["^{ENTER}", $hDummyCtrlEnterQ], _
         ["{ESC}", $hDummyEscQ], _
@@ -4095,6 +4261,9 @@ Func _ShowPlayQueue($hParent = 0, $bAllowPlay = True)
         EndIf
 
         Switch $nMsgQ
+            Case $hDummyCopyQ, $hDummyCopyShortQ
+                Local $iCopyQ = _GUICtrlListBox_GetCurSel($lstQueue) + 1
+                If $iCopyQ >= 1 And $iCopyQ <= $g_iQueueCount Then _CopyLinkNow($g_aQueueIds[$iCopyQ], $nMsgQ = $hDummyCopyShortQ)
             Case $GUI_EVENT_CLOSE, $btnCloseQueue, $hDummyEscQ
                 GUIDelete($hQueueGui)
                 Return ""
@@ -4173,7 +4342,7 @@ Func _DQ_FillList($idList)
     EndIf
     Local $sBatch = ""
     For $i = 1 To $g_iDQCount
-        $sBatch &= $i & ". " & StringReplace($g_aDQTitles[$i], "|", "/") & "|"
+        $sBatch &= _ListNum($i) & StringReplace($g_aDQTitles[$i], "|", "/") & "|"
     Next
     GUICtrlSetData($idList, StringTrimRight($sBatch, 1))
 EndFunc
@@ -4226,6 +4395,7 @@ Func _DQ_BuildFmt($sTxt, $sBitrate)
 EndFunc
 
 Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
+    If Not _YT_Require($hParent) Then Return
     Local $sFmt = _DQ_BuildFmt($sFmtTxt, $sBitrate)
     Local $sPath = $g_sDownloadPath
     If StringStripWS($sPath, 3) = "" Then $sPath = @ScriptDir & "\download"
@@ -4272,7 +4442,7 @@ Func _DQ_RunDownloads($hParent, $sFmtTxt, $sBitrate, $iNameMode)
 
         GUICtrlSetData($lblItem, _TF("Downloading {1} of {2}: {3}", $k, $iTotal, $sTitle))
         _NVDA_Speak(_TF("Downloading item {1} of {2}", $k, $iTotal))
-        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- "' & _VideoLink($sID) & '"'
+        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- ' & _QArg(_VideoLink($sID))
         Local $sBefore = _ListFilesRecursive($sPath)
         Local $iPid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
         Local $iStart = TimerInit()
@@ -4729,7 +4899,171 @@ Func _YT_ProbeUrls($sUrls, ByRef $vCancel, $bNav, ByRef $sInfo, $bPlayTest = Tru
     Return _YT_VLCTest($sUrls, $vCancel, $bNav, $sInfo)
 EndFunc
 
+; ---------------------------------------------------------------------
+; Stream link cache (cache\stream_cache.dat). One line per item, fields separated by Tab:
+;   mode|id, expiry (Unix time), player client, title, link 1, link 2...
+; Only the stream links are stored, not the media. Sites let these links expire, so an entry is used
+; only before its expiry time and only if the link still answers. Live streams are never stored.
+Func _StreamCache_Now()
+    Local $aRet = DllCall("msvcrt.dll", "int64:cdecl", "_time64", "ptr", 0)
+    If @error Then Return 0
+    Return $aRet[0]
+EndFunc
+
+Func _StreamCache_Key($sID, $bAudioOnly)
+    Return ($bAudioOnly ? "a|" : "v|") & $sID
+EndFunc
+
+; All entries that have not expired, without the one named $sSkipKey
+Func _StreamCache_Lines($sSkipKey)
+    Local $sOut = ""
+    Local $hFile = FileOpen($STREAM_CACHE_FILE, 256)
+    If $hFile = -1 Then Return ""
+    Local $aLines = StringSplit(StringStripCR(FileRead($hFile)), @LF, 2)
+    FileClose($hFile)
+    Local $iNow = _StreamCache_Now()
+    For $i = 0 To UBound($aLines) - 1
+        Local $a = StringSplit($aLines[$i], @TAB, 2)
+        If UBound($a) < 5 Then ContinueLoop
+        If $a[0] == $sSkipKey Or Number($a[1]) <= $iNow Then ContinueLoop
+        $sOut &= $aLines[$i] & @LF
+    Next
+    Return $sOut
+EndFunc
+
+Func _StreamCache_Write($sData)
+    Local $hFile = FileOpen($STREAM_CACHE_FILE, 2 + 8 + 256)
+    If $hFile = -1 Then Return
+    FileWrite($hFile, $sData)
+    FileClose($hFile)
+EndFunc
+
+Func _StreamCache_Remove($sKey)
+    If Not FileExists($STREAM_CACHE_FILE) Then Return
+    _StreamCache_Write(_StreamCache_Lines($sKey))
+EndFunc
+
+Func _StreamCache_Save($sKey, $sLinks, $sTitle, $sClient)
+    If $sLinks = "" Then Return
+    ; Live streams change all the time
+    If StringInStr($sLinks, "yt_live") Or StringInStr($sLinks, "live=1") Or StringInStr($sLinks, "/live/1/") Then Return
+    Local $iNow = _StreamCache_Now()
+    ; Use the expiry written in the link; without one, keep it for 30 minutes
+    Local $iExpire = $iNow + 1800
+    Local $aExp = StringRegExp($sLinks, "(?i)[?&/]expires?[=/](\d{10})", 3)
+    If IsArray($aExp) Then
+        $iExpire = Number($aExp[0])
+        For $i = 1 To UBound($aExp) - 1
+            If Number($aExp[$i]) < $iExpire Then $iExpire = Number($aExp[$i])
+        Next
+        $iExpire -= 600 ; margin, so a link does not expire while it is playing
+    EndIf
+    If $iExpire <= $iNow Then Return
+    Local $sLine = $sKey & @TAB & $iExpire & @TAB & $sClient & @TAB & StringRegExpReplace($sTitle, "[\t\r\n]+", " ") & @TAB & StringReplace(StringStripCR($sLinks), @LF, @TAB) & @LF
+    ; Newest first, at most 300 items
+    Local $aOld = StringSplit(_StreamCache_Lines($sKey), @LF, 2)
+    For $i = 0 To UBound($aOld) - 1
+        If $i >= 299 Then ExitLoop
+        If $aOld[$i] <> "" Then $sLine &= $aOld[$i] & @LF
+    Next
+    _StreamCache_Write($sLine)
+EndFunc
+
+; Remember a link without saving it. _StreamCache_Tick saves it once it has played.
+Func _StreamCache_Pending($sKey, $sLinks, $sTitle, $sClient)
+    $g_sPendKey = $sKey
+    $g_sPendLinks = $sLinks
+    $g_sPendTitle = $sTitle
+    $g_sPendClient = $sClient
+    $g_iPendStart = -1
+EndFunc
+
+; Called by the player loop. Saves after 3 seconds of real playback; drops the link on an error.
+Func _StreamCache_Tick($iState)
+    If $g_sPendKey = "" Then Return
+    If $iState = 7 Then
+        _StreamCache_Remove($g_sPendKey)
+        _StreamCache_Pending("", "", "", "")
+        Return
+    EndIf
+    If $g_sPendLinks = "" Or ($iState <> 3 And $iState <> 6) Then Return
+    Local $iTime = _VLC_Direct_GetTime()
+    If $g_iPendStart < 0 Then
+        If $iState = 3 And $iTime > 0 Then $g_iPendStart = $iTime
+        Return
+    EndIf
+    ; A very short clip that reached its end also counts as heard
+    If $iTime - $g_iPendStart >= 3000 Or ($iState = 6 And $iTime > $g_iPendStart) Then
+        _StreamCache_Save($g_sPendKey, $g_sPendLinks, $g_sPendTitle, $g_sPendClient)
+        If StringLeft($g_sPendKey, 2) = "a|" Then _Prefetch_Start(StringMid($g_sPendKey, 3), $g_sPendTitle, $g_sPendClient)
+        $g_sPendLinks = "" ; saved; the key stays so a later player error still removes it
+    EndIf
+EndFunc
+
+Func _Prefetch_Start($sID, $sTitle, $sClient)
+    If Not _YT_IsYouTubeTarget($sID) Then Return
+    ; A saved video link is still valid: nothing to do
+    If StringInStr(@LF & _StreamCache_Lines(""), @LF & _StreamCache_Key($sID, False) & @TAB, 1) Then Return
+    _Prefetch_Stop()
+    Local $sCmd = $YT_DLP_EXE & ' -g ' & _YT_PlayFormatArg($sID, False) & ' --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & _YT_ClientArg($sClient, True) & ' --encoding utf-8 -- ' & _QArg($sID)
+    $g_iPrePid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
+    If @error Then
+        $g_iPrePid = 0
+        Return
+    EndIf
+    $g_sPreID = $sID
+    $g_sPreTitle = $sTitle
+    $g_sPreClient = $sClient
+    $g_sPreOut = ""
+    AdlibRegister("_Prefetch_Poll", 500)
+EndFunc
+
+Func _Prefetch_Poll()
+    Local $bRunning = ProcessExists($g_iPrePid)
+    $g_sPreOut &= StdoutRead($g_iPrePid)
+    If $bRunning Then Return
+    AdlibUnRegister("_Prefetch_Poll")
+    $g_iPrePid = 0
+    _StreamCache_Save(_StreamCache_Key($g_sPreID, False), StringStripWS(StringReplace($g_sPreOut, @CR, ""), 3), $g_sPreTitle, $g_sPreClient)
+EndFunc
+
+Func _Prefetch_Stop()
+    AdlibUnRegister("_Prefetch_Poll")
+    If $g_iPrePid <> 0 And ProcessExists($g_iPrePid) Then RunWait(@ComSpec & " /c taskkill /F /T /PID " & $g_iPrePid, "", @SW_HIDE)
+    $g_iPrePid = 0
+EndFunc
+
+; Returns the saved links (one per line) when they still work, otherwise "".
+; $vCancel is set (True, "NEXT" or "BACK") when the user stops the check.
+Func _StreamCache_Get($sKey, ByRef $sTitle, ByRef $sClient, ByRef $vCancel, $bNav)
+    _StreamCache_Pending("", "", "", "")
+    Local $aLines = StringSplit(_StreamCache_Lines(""), @LF, 2)
+    For $i = 0 To UBound($aLines) - 1
+        Local $a = StringSplit($aLines[$i], @TAB, 2)
+        If UBound($a) < 5 Then ContinueLoop
+        If Not ($a[0] == $sKey) Then ContinueLoop
+        Local $sLinks = "", $sInfo = ""
+        For $j = 4 To UBound($a) - 1
+            Local $iRet = _YT_ProbeOne($a[$j], $vCancel, $bNav, $sInfo)
+            If $iRet = -1 Then Return ""
+            If $iRet <> 1 Then
+                _StreamCache_Remove($sKey)
+                Return ""
+            EndIf
+            $sLinks &= ($sLinks = "" ? "" : @LF) & $a[$j]
+        Next
+        $sClient = $a[2]
+        $sTitle = $a[3]
+        ; Taken out now: if playing fails or the application crashes, the next try fetches a new link
+        _StreamCache_Remove($sKey)
+        _StreamCache_Pending($sKey, $sLinks, $sTitle, $sClient)
+        Return $sLinks
+    Next
+    Return ""
+EndFunc
+
 Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
+    If Not _YT_Require() Then Return
     Local $bFromQueue = False, $sQID = "", $sQTitle = "", $iResumeIndex = -1
     If $bQueueOnly Then _Queue_TakeNext($bFromQueue, $sQID, $sQTitle, $iCurrentIndex, $iResumeIndex, -1)
     While 1
@@ -4769,9 +5103,19 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
         Local $bTestStreams = (UBound($aClientChain) > 1)
         Local $sUrl = "", $sErr = "", $sUsedClient = "", $sFallbackUrl = "", $sFallbackClient = ""
         Local $bCancel = False, $bStopTrying = False
+        Local $sCacheKey = _StreamCache_Key($sID, $bAudioOnly)
+        Local $sCacheTitle = "", $vCacheCancel = False
+        $sUrl = _StreamCache_Get($sCacheKey, $sCacheTitle, $sUsedClient, $vCacheCancel, True)
+        Local $bFromCache = ($sUrl <> "")
+        If String($vCacheCancel) <> "False" Then
+            $bCancel = $vCacheCancel
+            $bStopTrying = True
+        EndIf
+
         For $iClient = 0 To UBound($aClientChain) - 1
+            If $bFromCache Or $bStopTrying Then ExitLoop
             Local $sParams = '-g ' & $sFormatArg & ' --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & _YT_ClientArg($aClientChain[$iClient], Not $bAudioOnly) & ' --encoding utf-8'
-            Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' ' & $sParams & ' -- "' & $sID & '""'
+            Local $sCmd = $YT_DLP_EXE & ' ' & $sParams & ' -- ' & _QArg($sID)
             Local $pid_url = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
             Local $sTryUrl = ""
             While ProcessExists($pid_url)
@@ -4833,6 +5177,8 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
             EndIf
             $sUrl = ""
         Next
+        ; Only links that resolved normally are saved, not the last-resort fallback
+        If Not $bFromCache And Not $bStopTrying And $sUrl <> "" Then _StreamCache_Pending($sCacheKey, $sUrl, $sTitle, $sUsedClient)
         If $sUrl = "" And Not $bStopTrying And $sFallbackUrl <> "" Then
             _YT_Log($sID, $sFallbackClient, "no client passed the test, using the first stream anyway")
             $sUrl = $sFallbackUrl
@@ -4889,12 +5235,13 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
         $g_sYTClientUsed = $sUsedLabel
         Local $sAction = _PlayInternal($sUrl, $sTitle, $bAudioOnly, $hLoading, True, $sID)
         $g_sYTClientUsed = ""
+        If $g_sOpenChan <> "" Then ExitLoop
 
         If $sAction = "NEXT" Or ($g_bTrackEnded And ($sAction = "FINISHED" Or $sAction = "CLOSE")) Then
             If _Queue_TakeNext($bFromQueue, $sQID, $sQTitle, $iCurrentIndex, $iResumeIndex, $iCurrentIndex + 1) Then ContinueLoop
         EndIf
 
-        If $sAction = "NEXT" Or ($sAction = "FINISHED" And $g_bAutoPlay) Then
+        If $sAction = "NEXT" Or ($sAction = "FINISHED" And ($g_bAutoPlay Or $g_iAfterVideoAction = 3)) Then
             $iCurrentIndex += 1
         ElseIf $sAction = "BACK" Then
             If Not $bFromQueue Then $iCurrentIndex -= 1
@@ -4911,9 +5258,11 @@ Func _PlayLoop($iCurrentIndex, $bAudioOnly = False, $bQueueOnly = False)
         $hPlayGui = 0
         $oVLC = 0
     EndIf
+    _Chan_OpenPending()
 EndFunc
 
 Func _ShowDownloadDialog($sID, $sTitle, $hParentGui = 0)
+    If Not _YT_Require($hParentGui) Then Return
     Local $sUrl = _VideoLink($sID)
     Local $hDLGui = GUICreate(_T("Download Options"), 400, 230, -1, -1, -1, -1, $hParentGui)
     GUISetBkColor($COLOR_BLUE)
@@ -5006,7 +5355,7 @@ Func _ShowDownloadDialog($sID, $sTitle, $hParentGui = 0)
             While StringRight($sFinalDownloadPath, 1) = "\" Or StringRight($sFinalDownloadPath, 1) = "/"
                 $sFinalDownloadPath = StringTrimRight($sFinalDownloadPath, 1)
             WEnd
-            Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- "' & $sUrl & '"'
+            Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "' & $sOutTemplate & '" -- ' & _QArg($sUrl)
 
             _AppSoundPlay(@ScriptDir & "\sounds\download-started.wav")
             GUISetState(@SW_HIDE, $hDLGui)
@@ -5036,6 +5385,7 @@ Func playaudio($url)
 EndFunc
 
 Func _PlayYoutubeLink($url, $bAudioOnly = False)
+    If Not _YT_Require() Then Return
     $url = StringStripWS($url, 3)
     If _IsSoundCloudLink($url) Then $bAudioOnly = True
 
@@ -5066,10 +5416,17 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
     Local $sUsedClient = "", $sFallbackLink = "", $sFallbackTitle = "", $sFallbackClient = ""
     Local $sFormatArg = _YT_PlayFormatArg($sTarget, $bAudioOnly)
 
+    Local $sCacheKey = _StreamCache_Key($sTarget, $bAudioOnly)
+    Local $vCacheCancel = False
+    $sDLink = _StreamCache_Get($sCacheKey, $sTitle, $sUsedClient, $vCacheCancel, False)
+    Local $bFromCache = ($sDLink <> "")
+    If String($vCacheCancel) <> "False" Then $bCancel = True
+
     For $iTry = 0 To UBound($aClientChain) - 1
+        If $bFromCache Or $bCancel Then ExitLoop
         Local $sClientArg = _YT_ClientArg($aClientChain[$iTry], Not $bAudioOnly)
 
-        Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' --print title --print urls ' & $sFormatArg & ' --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & $sClientArg & ' --encoding utf-8 -- "' & $sTarget & '""'
+        Local $sCmd = $YT_DLP_EXE & ' --print title --print urls ' & $sFormatArg & ' --no-playlist --no-check-certificate --no-warnings --no-mtime --socket-timeout 10 --geo-bypass' & $sClientArg & ' --encoding utf-8 -- ' & _QArg($sTarget)
         Local $pid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
         Local $bData = Binary("")
         $sErr = ""
@@ -5129,6 +5486,7 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
             _YT_Log($sTarget, $aClientChain[$iTry], "yt-dlp gave no stream, next client")
         EndIf
     Next
+    If Not $bFromCache And Not $bCancel And $sDLink <> "" Then _StreamCache_Pending($sCacheKey, $sDLink, $sTitle, $sUsedClient)
     If $sDLink = "" And Not $bCancel And $sFallbackLink <> "" Then
         _YT_Log($sTarget, $sFallbackClient, "no client passed the test, using the first stream anyway")
         $sDLink = $sFallbackLink
@@ -5153,13 +5511,16 @@ Func _PlayYoutubeLink($url, $bAudioOnly = False)
         If $bAudioOnly Then
             If $sTitle = "" Then $sTitle = _Ternary($bSC, _T("SoundCloud Audio"), _T("YouTube Audio"))
             _AddHistory($id, $sTitle)
+            $g_sBookmarkTitle = $sTitle
             $sPlayAct = _PlayInternal($sDLink, _Ternary($bSC, _T("SoundCloud Audio Player"), _T("YouTube Audio Player")), True, $hLoading, False, $id)
+            $g_sBookmarkTitle = ""
         Else
             If $sTitle = "" Then $sTitle = _T("YouTube Video")
             _AddHistory($id, $sTitle)
             $sPlayAct = _PlayInternal($sDLink, $sTitle, False, $hLoading, False, $id)
         EndIf
         $g_sYTClientUsed = ""
+        If $g_sOpenChan <> "" Then Return _Chan_OpenPending()
         If $g_iQueueCount > 0 And ($sPlayAct = "NEXT" Or ($g_bTrackEnded And ($sPlayAct = "FINISHED" Or $sPlayAct = "CLOSE"))) Then _PlayLoop(-1, $bAudioOnly, True)
     Else
         If $hLoading <> 0 Then GUIDelete($hLoading)
@@ -5359,6 +5720,29 @@ Func _PlayLocalFolder($iIndex)
     $g_bLocalPlaylistMode = False
 EndFunc
 
+; Makes the player window match $g_bCinemaMode (full screen on or off).
+Func _Player_ApplyFullScreen($iWidth, $iHeight)
+    Local $iShow = $GUI_SHOW
+    If $g_bCinemaMode Then
+        Local $aPos = WinGetPos($hPlayGui)
+        $g_iOriginalX = $aPos[0]
+        $g_iOriginalY = $aPos[1]
+        $g_iOriginalW = $aPos[2]
+        $g_iOriginalH = $aPos[3]
+        GUISetStyle(BitOR($WS_POPUP, $WS_VISIBLE), -1, $hPlayGui)
+        WinMove($hPlayGui, "", 0, 0, @DesktopWidth, @DesktopHeight)
+        GUICtrlSetPos($oVLCCtrl, 0, 0, @DesktopWidth, @DesktopHeight)
+        $iShow = $GUI_HIDE
+    Else
+        GUISetStyle(BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP, $WS_SIZEBOX, $WS_VISIBLE), -1, $hPlayGui)
+        WinMove($hPlayGui, "", $g_iOriginalX, $g_iOriginalY, $g_iOriginalW, $g_iOriginalH)
+        GUICtrlSetPos($oVLCCtrl, 0, 0, $iWidth, $iHeight)
+    EndIf
+    GUICtrlSetState($g_lblPlayerInfo, $iShow)
+    GUICtrlSetState($g_lblTimeInfo, $iShow)
+    If $g_lblHint <> 0 Then GUICtrlSetState($g_lblHint, $iShow)
+EndFunc
+
 Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAutoPlayToggle = False, $sID = "", $bLocalFile = False, $bPodcast = False)
     $g_bTrackEnded = False
     Local $bPod = $bPodcast
@@ -5401,6 +5785,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             $menu_item_sleeptimer = GUICtrlCreateMenuItem(_T("Sleep T&imer..."), $hMenu_PodOptions)
             $menu_item_download = -1
             $menu_item_channel = -1
+            $menu_item_channel_web = -1
             $menu_item_yt_sub = -1
             $menu_item_browser = -1
             $menu_share_telegram = -1
@@ -5420,7 +5805,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         ElseIf Not $bLocalFile Then
             Local $hMenu_Options = GUICtrlCreateMenu(_T("&Options"))
             $menu_item_download = GUICtrlCreateMenuItem(_T("&Download..."), $hMenu_Options)
-            $menu_item_channel = GUICtrlCreateMenuItem(_T("Go to &Channel..."), $hMenu_Options)
+            Local $hMenu_Chan = GUICtrlCreateMenu(_T("Navigate to the &channel"), $hMenu_Options)
+            $menu_item_channel = GUICtrlCreateMenuItem(_T("Open in &app"), $hMenu_Chan)
+            $menu_item_channel_web = GUICtrlCreateMenuItem(_T("Open in &browser"), $hMenu_Chan)
             $menu_item_yt_sub = GUICtrlCreateMenuItem(_T("S&ubscribe to Channel..."), $hMenu_Options)
             $menu_item_browser = GUICtrlCreateMenuItem(_T("Open in &Browser..."), $hMenu_Options)
             $menu_item_copy = GUICtrlCreateMenuItem(_T("Copy Lin&k..."), $hMenu_Options)
@@ -5460,6 +5847,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         Else
             $menu_item_download = -1
             $menu_item_channel = -1
+            $menu_item_channel_web = -1
             $menu_item_yt_sub = -1
             $menu_item_browser = -1
             $menu_item_copy = -1
@@ -5559,6 +5947,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
 
         $hDummyAltB = GUICtrlCreateDummy()
         $hDummyAltG = GUICtrlCreateDummy()
+        $hDummyAltShiftG = GUICtrlCreateDummy()
         $hDummyAltLeft = GUICtrlCreateDummy()
         $hDummyAltRight = GUICtrlCreateDummy()
 
@@ -5566,6 +5955,8 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         $hDummyBracketRight = GUICtrlCreateDummy()
         $hDummyCtrlS = GUICtrlCreateDummy()
         $hDummyCtrlK = GUICtrlCreateDummy()
+        $hDummyCtrlShiftK = GUICtrlCreateDummy()
+        $hDummyL = GUICtrlCreateDummy()
         $hDummyCtrlC = GUICtrlCreateDummy()
         $hDummyCtrlShiftC = GUICtrlCreateDummy()
         $hDummyCtrlShiftD = GUICtrlCreateDummy()
@@ -5590,6 +5981,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         $hDummyChapPrev = GUICtrlCreateDummy()
         $hDummyChapList = GUICtrlCreateDummy()
         $hDummyVoice = GUICtrlCreateDummy()
+        $hDummyEqCycle = GUICtrlCreateDummy()
+        $hDummyEqPrev = GUICtrlCreateDummy()
+        $hDummyVoicePrev = GUICtrlCreateDummy()
 
         Local $aFixedPlay[11][2] = [ _
             ["1", $hDummy1], ["2", $hDummy2], ["3", $hDummy3], ["4", $hDummy4], ["5", $hDummy5], _
@@ -5599,6 +5993,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         _HK_SetPlayerHandles()
         Local $aAccelPlay = _HK_BuildTable("player", $aFixedPlay)
         GUISetAccelerators($aAccelPlay, $hPlayGui)
+        If $g_bCinemaMode And Not $bAudioOnly Then _Player_ApplyFullScreen($iWidth, $iHeight)
     Else
         $g_sCurrentVideoTitle = $sTitle
         WinSetTitle($hPlayGui, "", $sTitle)
@@ -5608,6 +6003,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
 
     $g_fSelectionStart = -1
     $g_fSelectionEnd = -1
+    $g_bABLoop = False
 
     While GUIGetMsg() <> 0
         Sleep(10)
@@ -5631,18 +6027,20 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
 
     Local $bResumeOn = $bLocalFile ? $g_bResumeLocal : $g_bContinueWatching
     If $bPod Then $bResumeOn = True
-    If $bResumeOn Then
-        Local $iSavedTime = $bLocalFile ? _LocalPos_Get($sID) : _GetPlaybackPosition($sID)
-        If $iSavedTime > 0 Then
-            Local $iWaitCount = 0
-            While $iWaitCount < 50
-                If _VLC_Direct_GetState() >= 3 Then ExitLoop
-                Sleep(100)
-                $iWaitCount += 1
-            WEnd
-            _VLC_Direct_SetTime($iSavedTime)
-            _ReportStatus(_TF("Continuing from {1}", _FormatTime($iSavedTime / 1000)))
-        EndIf
+    Local $iSavedTime = 0
+    If $bResumeOn Then $iSavedTime = $bLocalFile ? _LocalPos_Get($sID) : _GetPlaybackPosition($sID)
+    ; An opened bookmark wins over the remembered position.
+    If $g_iStartAtMS > 0 Then $iSavedTime = $g_iStartAtMS
+    $g_iStartAtMS = 0
+    If $iSavedTime > 0 Then
+        Local $iWaitCount = 0
+        While $iWaitCount < 50
+            If _VLC_Direct_GetState() >= 3 Then ExitLoop
+            Sleep(100)
+            $iWaitCount += 1
+        WEnd
+        _VLC_Direct_SetTime($iSavedTime)
+        _ReportStatus(_TF("Continuing from {1}", _FormatTime($iSavedTime / 1000)))
     EndIf
 
     If (Not $allowAutoPlayToggle) Or (Not $g_bAutoPlay) Then GUICtrlSetState($g_lblAuto, $GUI_HIDE)
@@ -5663,6 +6061,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             _Chap_StartFile($sUrl)
         Else
             _Chap_StartOnline($sID)
+            _SB_Start($sID)
         EndIf
     EndIf
 
@@ -5677,6 +6076,8 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
 
         _SleepTimer_Tick()
         _Seek_Flush()
+        _ABLoop_Tick()
+        If Not $bLocalFile Then _SB_Tick()
 
         If $nMsg <> 0 Then
         Switch $nMsg
@@ -5696,36 +6097,20 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             Case $menu_item_yt_sub
                 If Not $bLocalFile And Not _IsWebLink($sID) Then _YTS_SubscribeFromItem($sID, $sTitle, "video", $hPlayGui)
             Case $menu_item_channel, $hDummyAltG
-                If Not $bLocalFile And _IsSoundCloudLink($sID) Then
-                    ShellExecute(_SC_ArtistUrl($sID))
-                    ContinueLoop
-                EndIf
                 If Not $bLocalFile Then
-                Local $hLoadingTmp = GUICreate(_T("Working..."), 250, 80, -1, -1, BitOR($WS_POPUP, $WS_BORDER), BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW), $hPlayGui)
-                GUICtrlCreateLabel(_T("Fetching channel information..."), 10, 25, 230, 20, $SS_CENTER)
-                GUISetBkColor(0xFFFFFF, $hLoadingTmp)
-                GUISetState(@SW_SHOW, $hLoadingTmp)
-                Local $pid_channel = Run(@ComSpec & ' /c "' & $YT_DLP_EXE & ' --print "https://www.youtube.com/channel/%(channel_id)s" --no-playlist -- "' & $sID & '""', @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
-                Local $sChannelUrl = ""
-                While ProcessExists($pid_channel)
-                    $sChannelUrl &= StdoutRead($pid_channel)
-                    GUIGetMsg()
-                    Sleep(1)
-                WEnd
-                $sChannelUrl &= StdoutRead($pid_channel)
-                GUIDelete($hLoadingTmp)
-                $sChannelUrl = StringStripWS($sChannelUrl, 3)
-                Local $pattern = "(https://www\.youtube\.com/(channel/|@)[^ \r\n]+)"
-                Local $aMatch = StringRegExp($sChannelUrl, $pattern, 3)
-                If IsArray($aMatch) Then
-                    ShellExecute($aMatch[0])
-                Else
-                    _MsgLog(16, _T("Error"), _T("Cannot get channel URL."))
+                    Local $sChanGo = "", $sNameGo = ""
+                    If _Chan_Resolve($sID, $sChanGo, $sNameGo, $hPlayGui) Then
+                        $g_sOpenChan = $sChanGo
+                        $g_sOpenChanName = $sNameGo
+                        $sAction = "CLOSE"
+                        ExitLoop
+                    EndIf
                 EndIf
-                EndIf
+            Case $menu_item_channel_web, $hDummyAltShiftG
+                If Not $bLocalFile Then _Chan_OpenBrowser($sID, $hPlayGui)
             Case $menu_item_browser, $hDummyAltB
                 If Not $bLocalFile Then
-                    ShellExecute(_VideoLink($sID))
+                    _OpenWeb(_VideoLink($sID))
                 EndIf
             Case $menu_item_copy
                 If $bPod Then
@@ -5755,7 +6140,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 GUICtrlCreateLabel(_T("Fetching Description..."), 10, 25, 230, 20, $SS_CENTER)
                 GUISetBkColor(0xFFFFFF, $hWaitDesc)
                 GUISetState(@SW_SHOW, $hWaitDesc)
-                Local $iPIDDesc = Run(@ComSpec & ' /c "' & $YT_DLP_EXE & ' --get-description --no-playlist --encoding utf-8 -- "' & $sID & '""', @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
+                Local $iPIDDesc = Run($YT_DLP_EXE & ' --get-description --no-playlist --encoding utf-8 -- ' & _QArg($sID), @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
                 Local $bDataDesc = Binary("")
                 While ProcessExists($iPIDDesc)
                     $bDataDesc &= StdoutRead($iPIDDesc, False, True)
@@ -5779,7 +6164,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 If $bLocalFile Then
                     _ReportStatus(_T("Not available for local audio files."))
                 Else
-                    Run('"' & $COMMENTS_EXE_PATH & '" "' & _VideoLink($sID) & '"')
+                    Run('"' & $COMMENTS_EXE_PATH & '" ' & _QArg(_VideoLink($sID)))
                 EndIf
             Case $menu_item_transcript, $hDummyCtrlAltT
                 If $bLocalFile Then
@@ -5853,9 +6238,12 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             Case $hDummyAltO
                 DllCall("user32.dll", "lresult", "PostMessage", "hwnd", $hPlayGui, "uint", 0x0112, "wparam", 0xF100, "lparam", 79)
 
-            Case $hDummyCtrlK
-                If Not $bLocalFile Then
-                    _ShowCopyLinkDialog($sID, $hPlayGui)
+            Case $hDummyCtrlK, $hDummyCtrlShiftK
+                If $bPod Then
+                    ClipPut($sUrl)
+                    _ReportStatus(_T("Link copied to clipboard"))
+                ElseIf Not $bLocalFile Then
+                    _CopyLinkNow($sID, $nMsg = $hDummyCtrlShiftK)
                 EndIf
 
             Case $hDummyCtrlC
@@ -5864,7 +6252,7 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                     ContinueLoop
                 EndIf
                 Local $sCleanID = StringStripWS($sID, 3)
-                Local $sFinalLink = ""
+                Local $sFinalLink = "", $sCopied = ""
                 Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
 
                 Local $iStart = _Ternary(($g_fSelectionStart <> -1), Int($g_fSelectionStart), Int($fPos))
@@ -5872,9 +6260,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 If _IsWebLink($sCleanID) Then
                     $sFinalLink = $sCleanID & "#t=" & _SC_TimeFragment($iStart)
                     If $g_fSelectionStart <> -1 Then
-                        _ReportStatus(_TF("Link from start point copied: {1}", _FormatTime($iStart)))
+                        $sCopied = _TF("Link from start point copied: {1}", _FormatTime($iStart))
                     Else
-                        _ReportStatus(_TF("Current time link copied: {1}", _FormatTime($iStart)))
+                        $sCopied = _TF("Current time link copied: {1}", _FormatTime($iStart))
                     EndIf
                 ElseIf $g_fSelectionEnd <> -1 Then
                     Local $iEnd = Int($g_fSelectionEnd)
@@ -5884,36 +6272,41 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                         $iEnd = $tmp
                     EndIf
                     $sFinalLink = "https://www.youtube.com/embed/" & $sCleanID & "?start=" & $iStart & "&end=" & $iEnd & "&autoplay=1"
-                    _ReportStatus(_TF("Range link (Embed) copied: {1} to {2}", _FormatTime($iStart), _FormatTime($iEnd)))
+                    $sCopied = _TF("Range link (Embed) copied: {1} to {2}", _FormatTime($iStart), _FormatTime($iEnd))
                 Else
                     $sFinalLink = "https://www.youtube.com/watch?v=" & $sCleanID & "&t=" & $iStart & "s"
                     If $g_fSelectionStart <> -1 Then
-                        _ReportStatus(_TF("Link from start point copied: {1}", _FormatTime($iStart)))
+                        $sCopied = _TF("Link from start point copied: {1}", _FormatTime($iStart))
                     Else
-                        _ReportStatus(_TF("Current time link copied: {1}", _FormatTime($iStart)))
+                        $sCopied = _TF("Current time link copied: {1}", _FormatTime($iStart))
                     EndIf
                 EndIf
 
                 ClipPut($sFinalLink)
+                _CopiedBox($sCopied, $hPlayGui)
 
             Case $hDummyCtrlShiftC
                 If Not $bLocalFile Then
-                    Run('"' & $COMMENTS_EXE_PATH & '" "' & _VideoLink($sID) & '"')
+                    Run('"' & $COMMENTS_EXE_PATH & '" ' & _QArg(_VideoLink($sID)))
                 EndIf
 
             Case $hDummyBracketLeft
-                If Not $bLocalFile Then
-                    Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
-                    $g_fSelectionStart = $fPos
-                    _ReportStatus(_TF("Start selection: {1}", _FormatTime($g_fSelectionStart)))
-                EndIf
+                Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
+                $g_fSelectionStart = $fPos
+                ; A new point ends the repeat of the old selection.
+                $g_bABLoop = False
+                _ReportStatus(_TF("Start selection: {1}", _FormatTime($g_fSelectionStart)))
 
+            
             Case $hDummyBracketRight
-                If Not $bLocalFile Then
-                    Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
-                    $g_fSelectionEnd = $fPos
-                    _ReportStatus(_TF("End selection: {1}", _FormatTime($g_fSelectionEnd)))
-                EndIf
+                Local $fPos = (_VLC_Direct_GetSeekBase() / 1000)
+                $g_fSelectionEnd = $fPos
+                ; A new point ends the repeat of the old selection.
+                $g_bABLoop = False
+                _ReportStatus(_TF("End selection: {1}", _FormatTime($g_fSelectionEnd)))
+
+            Case $hDummyL
+                _ABLoop_Toggle()
 
             Case $hDummyCtrlS
                 If Not $bLocalFile Then
@@ -5966,28 +6359,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             Case $hDummyCtrlShiftE
                 If Not $bAudioOnly Then
                     $g_bCinemaMode = Not $g_bCinemaMode
-                    If $g_bCinemaMode Then
-                        Local $aPos = WinGetPos($hPlayGui)
-                        $g_iOriginalX = $aPos[0]
-                        $g_iOriginalY = $aPos[1]
-                        $g_iOriginalW = $aPos[2]
-                        $g_iOriginalH = $aPos[3]
-                        GUISetStyle(BitOR($WS_POPUP, $WS_VISIBLE), -1, $hPlayGui)
-                        WinMove($hPlayGui, "", 0, 0, @DesktopWidth, @DesktopHeight)
-                        GUICtrlSetPos($oVLCCtrl, 0, 0, @DesktopWidth, @DesktopHeight)
-                        GUICtrlSetState($g_lblPlayerInfo, $GUI_HIDE)
-                        GUICtrlSetState($g_lblTimeInfo, $GUI_HIDE)
-                        If $g_lblHint <> 0 Then GUICtrlSetState($g_lblHint, $GUI_HIDE)
-                        _ReportStatus(_T("Cinema Mode Enabled"))
-                    Else
-                        GUISetStyle(BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP, $WS_SIZEBOX, $WS_VISIBLE), -1, $hPlayGui)
-                        WinMove($hPlayGui, "", $g_iOriginalX, $g_iOriginalY, $g_iOriginalW, $g_iOriginalH)
-                        GUICtrlSetPos($oVLCCtrl, 0, 0, $iWidth, $iHeight)
-                        GUICtrlSetState($g_lblPlayerInfo, $GUI_SHOW)
-                        GUICtrlSetState($g_lblTimeInfo, $GUI_SHOW)
-                        If $g_lblHint <> 0 Then GUICtrlSetState($g_lblHint, $GUI_SHOW)
-                        _ReportStatus(_T("Cinema Mode Disabled"))
-                    EndIf
+                    IniWrite($CONFIG_FILE, "Settings", "FullScreen", $g_bCinemaMode ? "true" : "false")
+                    _Player_ApplyFullScreen($iWidth, $iHeight)
+                    _ReportStatus($g_bCinemaMode ? _T("Full screen enabled") : _T("Full screen disabled"))
                 EndIf
 
             Case $hDummyN
@@ -6002,10 +6376,20 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyB
-                If $g_bLocalPlaylistMode Then
-                    $sAction = "BACK"
-                    ExitLoop
+                Local $sBmType = "d"
+                If $bPod Then
+                    $sBmType = "p"
+                ElseIf $bLocalFile Then
+                    $sBmType = "f"
+                ElseIf $sID <> "" Then
+                    $sBmType = $bAudioOnly ? "ya" : "yv"
                 EndIf
+                Local $sBmTitle = $sTitle
+                If $g_sBookmarkTitle <> "" Then $sBmTitle = $g_sBookmarkTitle
+                If $sBmType = "d" Then $sBmTitle = $sUrl
+                ; The stream address of an online video expires, so only its ID is kept.
+                Local $sBmUrl = (StringLeft($sBmType, 1) = "y") ? "" : $sUrl
+                _Bookmark_Add($sBmType, $sID, $sBmUrl, $sBmTitle, _VLC_Direct_GetSeekBase())
 
             Case $hDummyCtrlHome
                 If $g_bLocalPlaylistMode Then
@@ -6039,13 +6423,13 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
                 EndIf
 
             Case $hDummyShiftN
-                If Not $bLocalFile Or $bPod Then
+                If Not $bLocalFile Or $bPod Or $g_bLocalPlaylistMode Then
                     $sAction = "NEXT"
                     ExitLoop
                 EndIf
 
             Case $hDummyShiftB
-                If Not $bLocalFile Or $bPod Then
+                If Not $bLocalFile Or $bPod Or $g_bLocalPlaylistMode Then
                     $sAction = "BACK"
                     ExitLoop
                 EndIf
@@ -6132,6 +6516,17 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
             Case $hDummyEq
                 _ShowEqualizerDialog($hPlayGui)
 
+            Case $hDummyEqCycle
+                _EQ_Cycle(1)
+
+            Case $hDummyEqPrev
+                _EQ_Cycle(-1)
+
+            Case $hDummyVoicePrev
+                _Voice_Cycle(-1)
+                _Voice_Restart($sUrl, ($bLocalFile And Not $bPod))
+                _ReportStatus(_TF("Voice enhancement: {1}", _Voice_Name($g_iVoiceMode)))
+
             Case $menu_item_chapters, $hDummyChapList
                 _ShowChaptersDialog($hPlayGui)
 
@@ -6197,17 +6592,20 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
         EndIf
 
         Local $iState = $iCurState
+        If Not $bLocalFile Then _StreamCache_Tick($iState)
         If ($iState = 6 Or $iState = 5 Or $iState = 7) And $bLoaded Then
              $g_bTrackEnded = True
              If $g_bRepeat Then
                  $sAction = "RESTART"
+             ElseIf $g_bAutoPlay And $allowAutoPlayToggle Then
+                 $sAction = "FINISHED"
              Else
                  Switch $g_iAfterVideoAction
                      Case 0
                          $sAction = "CLOSE"
                      Case 1
                          $sAction = "RESTART"
-                     Case 2
+                     Case 2, 3
                          $sAction = "FINISHED"
                  EndSwitch
              EndIf
@@ -6235,7 +6633,9 @@ Func _PlayInternal($sUrl, $sTitle, $bAudioOnly = False, $hLoading = 0, $allowAut
 
     DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
     _VLC_Direct_Stop()
+    _StreamCache_Pending("", "", "", "")
     _Chap_Reset()
+    _SB_Reset()
     If $sAction = "CLOSE" Or $sAction = "STOP" Or $sAction = "FINISHED" Then _Pan_Reset()
     If IsHWnd($hPlayGui) Then GUIDelete($hPlayGui)
     $hPlayGui = 0
@@ -6277,16 +6677,19 @@ Func _GetPlayerHelpLines($bLocalFile, $bAllowAutoPlayToggle)
     Local $sHelp = _HKL("Space: Play / Pause", "play_pause") & @CRLF & _HKL("Left / Right: Rewind / Forward", "seek_back|seek_fwd") & @CRLF & _HKL("Alt+Left / Alt+Right: Rewind / Forward 1 minute", "seek_back_1m|seek_fwd_1m") & @CRLF & _HKL("Up / Down: Volume up / down", "vol_up|vol_down") & @CRLF & _HKL("Ctrl+Left / Ctrl+Right: Pan audio left / right", "pan_left|pan_right") & @CRLF & _HKL("Home / End: Restart / Jump near the end", "restart|near_end") & @CRLF & _T("1 - 9: Jump to 10% - 90% of the track") & @CRLF & _HKL("S / D / F: Slower / Normal / Faster", "slower|normal_speed|faster") & @CRLF & _HKL("- / =: Shorter / Longer seek step", "step_shorter|step_longer") & @CRLF & _HKL("P: Show percentage played", "show_percent") & @CRLF & _HKL("Ctrl+G: Go to a specific time", "goto_time") & @CRLF & _HKL("Ctrl+Alt+L: View lyrics", "lyrics") & @CRLF & _HKL("C: Copy the track title", "copy_title") & @CRLF & _HKL("Ctrl+E: Open the equalizer", "eq_dialog") & @CRLF
     If $bLocalFile Then
         $sHelp &= _HKL("I: Show file information", "file_info") & @CRLF
+        $sHelp &= _HKL("[ and ]: Set selection start / end", "sel_start|sel_end") & @CRLF
         If $g_bLocalPlaylistMode Then
-            $sHelp &= _HKL("N / B: Next / Previous file", "next|prev") & @CRLF & _HKL("Ctrl+Home / Ctrl+End: First / Last file", "first_file|last_file") & @CRLF
+            $sHelp &= _HKL("N / Shift+B: Next / Previous file", "next|force_prev") & @CRLF & _HKL("Ctrl+Home / Ctrl+End: First / Last file", "first_file|last_file") & @CRLF
         EndIf
     Else
-        $sHelp &= _HKL("Ctrl+T: Elapsed time", "elapsed") & @CRLF & _HKL("Ctrl+Shift+T: Total duration", "total") & @CRLF & _HKL("Ctrl+R: Remaining time", "remaining") & @CRLF & _HKL("R: Turn repeat on / off", "repeat") & @CRLF & _HKL("Ctrl+K: Copy video link", "copy_link") & @CRLF & _HKL("[ and ]: Set selection start / end", "sel_start|sel_end") & @CRLF & _HKL("Ctrl+S: Save the selection", "save_sel") & @CRLF & _HKL("Alt+B: Open in browser", "open_browser") & @CRLF & _HKL("Alt+G: Go to channel", "goto_channel") & @CRLF & _HKL("Ctrl+Shift+D: Video description", "description") & @CRLF & _HKL("Ctrl+Shift+C: Video comments", "comments") & @CRLF & _HKL("Ctrl+Q: Add to play queue", "queue_add") & @CRLF & _HKL("Ctrl+Shift+Q: Open the play queue", "queue_open") & @CRLF & _HKL("Alt+O: Open the Options menu", "options_menu") & @CRLF
+        $sHelp &= _HKL("Ctrl+T: Elapsed time", "elapsed") & @CRLF & _HKL("Ctrl+Shift+T: Total duration", "total") & @CRLF & _HKL("Ctrl+R: Remaining time", "remaining") & @CRLF & _HKL("R: Turn repeat on / off", "repeat") & @CRLF & _HKL("Ctrl+K: Copy video link", "copy_link") & @CRLF & _HKL("Ctrl+Shift+K: Copy video short link", "copy_link_short") & @CRLF & _HKL("[ and ]: Set selection start / end", "sel_start|sel_end") & @CRLF & _HKL("Ctrl+S: Save the selection", "save_sel") & @CRLF & _HKL("Alt+B: Open in browser", "open_browser") & @CRLF & _HKL("Alt+G: Open the channel in the app", "goto_channel") & @CRLF & _HKL("Alt+Shift+G: Open the channel in the browser", "goto_channel_web") & @CRLF & _HKL("Ctrl+Shift+D: Video description", "description") & @CRLF & _HKL("Ctrl+Shift+C: Video comments", "comments") & @CRLF & _HKL("Ctrl+Q: Add to play queue", "queue_add") & @CRLF & _HKL("Ctrl+Shift+Q: Open the play queue", "queue_open") & @CRLF & _HKL("Alt+O: Open the Options menu", "options_menu") & @CRLF
         If $bAllowAutoPlayToggle Then
             $sHelp &= _HKL("N: Auto-play next on / off", "next") & @CRLF & _HKL("Shift+N / Shift+B: Next / Previous video", "force_next|force_prev") & @CRLF
         EndIf
     EndIf
-    $sHelp &= _HKL("Page Up / Page Down: Previous / Next chapter", "chapter_prev|chapter_next") & @CRLF & _HKL("H: List of chapters", "chapters") & @CRLF & _HKL("Ctrl+Shift+V: Voice enhancement", "voice") & @CRLF
+    $sHelp &= _HKL("Page Up / Page Down: Previous / Next chapter", "chapter_prev|chapter_next") & @CRLF & _HKL("H: List of chapters", "chapters") & @CRLF & _HKL("Ctrl+Shift+V: Voice enhancement", "voice") & @CRLF & _HKL("Ctrl+Shift+E: Next equalizer preset", "eq_cycle") & @CRLF & _HKL("Ctrl+Alt+E: Previous equalizer preset", "eq_prev") & @CRLF & _HKL("Ctrl+Alt+V: Voice enhancement, previous level", "voice_prev") & @CRLF
+    $sHelp &= _HKL("L: Repeat the selection on / off", "ab_loop") & @CRLF
+    $sHelp &= _HKL("B: Save a bookmark", "bookmark_add") & @CRLF
     $sHelp &= _HKL("Esc: Close the player", "close_player") & @CRLF & _HKL("Ctrl+W: Exit the application", "exit_app")
     Return StringSplit($sHelp, @LF, 2)
 EndFunc
@@ -6767,7 +7170,7 @@ Func _Radio_FillStations($idList, ByRef $aSt, $iCount)
     If $iCount <= 0 Then Return
     Local $sBatch = ""
     For $i = 0 To $iCount - 1
-        $sBatch &= ($i + 1) & ". " & _Radio_StationLabel($aSt, $i) & "|"
+        $sBatch &= _ListNum($i + 1) & _Radio_StationLabel($aSt, $i) & "|"
     Next
     GUICtrlSetData($idList, StringTrimRight($sBatch, 1))
 EndFunc
@@ -6877,7 +7280,7 @@ Func _SaveSelection($sUrl, $sTitle)
         Return
     EndIf
 
-    Local $sCmd = '"' & $sFFmpeg & '" -reconnect 1 -reconnect_at_eof 1 -reconnect_streamed 1 -reconnect_delay_max 2 -ss ' & $fStart & ' -to ' & $fEnd & ' -i "' & $sUrl & '" ' & $sVideoCodec & ' ' & $sAudioCodec & ' -y "' & $sFilePath & '"'
+    Local $sCmd = '"' & $sFFmpeg & '" -reconnect 1 -reconnect_at_eof 1 -reconnect_streamed 1 -reconnect_delay_max 2 -ss ' & $fStart & ' -to ' & $fEnd & ' -i ' & _QArg($sUrl) & ' ' & $sVideoCodec & ' ' & $sAudioCodec & ' -y "' & $sFilePath & '"'
     Local $iPid = Run($sCmd, @ScriptDir, @SW_HIDE)
 
     Local $iBeginWait = TimerInit()
@@ -6940,7 +7343,7 @@ Func _FormatBytes($iBytes)
 EndFunc
 
 Func online_play($url)
-    ShellExecute($url)
+    _OpenWeb($url)
 EndFunc
 
 Func _ReportStatus($sText, $bIsVolume = False, $bIsPan = False)
@@ -7234,6 +7637,7 @@ Func _Show_About_Window()
     Local $gui = GUICreate(_T("About"), 520, 300)
     GUISetBkColor($COLOR_BLUE)
     Local $txtAbout = FileExists(@ScriptDir & "\docs\about.txt") ? FileRead(@ScriptDir & "\docs\about.txt") : "VDH Media Center"
+    $txtAbout &= @CRLF & @CRLF & _T("Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/")
     Local $idEdit = GUICtrlCreateEdit($txtAbout, 10, 10, 400, 280, BitOR($ES_READONLY, $WS_VSCROLL))
     Local $btn_Close = GUICtrlCreateButton(_T("Close"), 420, 10, 80, 35)
     GUICtrlSetState(-1, $GUI_DEFBUTTON)
@@ -7422,7 +7826,7 @@ Func _GetYoutubeID($url)
 EndFunc
 
 Func _GetYoutubeTitle($url)
-    Local $pid = Run(@ComSpec & ' /c "' & $YT_DLP_EXE & ' --encoding utf-8 --get-title --no-playlist --no-check-certificate -4 -- "' & $url & '""', @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
+    Local $pid = Run($YT_DLP_EXE & ' --encoding utf-8 --get-title --no-playlist --no-check-certificate -4 -- ' & _QArg($url), @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
     Local $bData = Binary("")
     While ProcessExists($pid)
         $bData &= StdoutRead($pid, False, True)
@@ -7535,15 +7939,246 @@ Func _ClearFavorites()
     Return False
 EndFunc
 
+; ---- Export and import of favorites and collections ----
+; The file holds one "ID|Title" line per video, the same as the application's own lists.
+Func _List_Export($sSource, $sDefaultName, $hParent)
+    Local $sData = ""
+    Local $hFile = FileOpen($sSource, 0 + 256)
+    If $hFile <> -1 Then
+        $sData = FileRead($hFile)
+        FileClose($hFile)
+    EndIf
+    If Not StringInStr($sData, "|") Then
+        MsgBox(48, _T("Warning"), _T("There is nothing to export."), 0, $hParent)
+        Return
+    EndIf
+    Local $sTarget = FileSaveDialog(_T("Export list"), @MyDocumentsDir, "VDH list (*.vdhlist)", 16, $sDefaultName & ".vdhlist", $hParent)
+    Local $iErr = @error
+    ; The file dialog changes the working folder, which sounds and documents depend on.
+    FileChangeDir(@ScriptDir)
+    If $iErr Then Return
+    If StringRight($sTarget, 8) <> ".vdhlist" Then $sTarget &= ".vdhlist"
+    Local $hOut = FileOpen($sTarget, 2 + 256)
+    If $hOut = -1 Then
+        MsgBox(16, _T("Error"), _T("Could not save the file."), 0, $hParent)
+        Return
+    EndIf
+    FileWrite($hOut, $sData)
+    FileClose($hOut)
+    _NVDA_Speak(_T("List exported successfully."))
+    MsgBox(64, _T("Success"), _T("List exported successfully."), 0, $hParent)
+EndFunc
+
+Func _List_ChooseImport($hParent)
+    Local $sFile = FileOpenDialog(_T("Import list"), @MyDocumentsDir, "VDH list (*.vdhlist)", 1, "", $hParent)
+    Local $iErr = @error
+    FileChangeDir(@ScriptDir)
+    If $iErr Then Return ""
+    Return $sFile
+EndFunc
+
+; Adds the entries of $sImport that $sDest does not have yet. Returns how many were added, or -1.
+; The file may come from someone else and IDs are later used on command lines,
+; so only plain YouTube IDs and web links without quotes or spaces are accepted.
+Func _List_Merge($sImport, $sDest)
+    Local $hIn = FileOpen($sImport, 0 + 256)
+    If $hIn = -1 Then Return -1
+    Local $aNew = StringSplit(StringStripCR(FileRead($hIn)), @LF, 2)
+    FileClose($hIn)
+    Local $oHave = ObjCreate("Scripting.Dictionary")
+    Local $hOld = FileOpen($sDest, 0 + 256)
+    If $hOld <> -1 Then
+        Local $aOld = StringSplit(StringStripCR(FileRead($hOld)), @LF, 2)
+        FileClose($hOld)
+        For $i = 0 To UBound($aOld) - 1
+            Local $iBar = StringInStr($aOld[$i], "|")
+            If $iBar > 1 Then $oHave.Item(StringLeft($aOld[$i], $iBar - 1)) = 1
+        Next
+    EndIf
+    Local $hOut = FileOpen($sDest, 1 + 8 + 256)
+    If $hOut = -1 Then Return -1
+    Local $iAdded = 0
+    For $i = 0 To UBound($aNew) - 1
+        Local $iSep = StringInStr($aNew[$i], "|")
+        If $iSep < 2 Then ContinueLoop
+        Local $sID = StringLeft($aNew[$i], $iSep - 1)
+        If Not StringRegExp($sID, '^([A-Za-z0-9_\-]+|@[^\s"<>|^`&%]+|https?://[^\s"<>|^`]+)\z') Then ContinueLoop
+        If $oHave.Exists($sID) Then ContinueLoop
+        Local $sTitle = StringRegExpReplace(StringMid($aNew[$i], $iSep + 1), "[\x00-\x1F]", " ")
+        FileWriteLine($hOut, $sID & "|" & StringReplace($sTitle, "|", "/"))
+        $oHave.Item($sID) = 1
+        $iAdded += 1
+    Next
+    FileClose($hOut)
+    Return $iAdded
+EndFunc
+
+Func _List_ImportDone($iAdded, $hParent)
+    If $iAdded < 0 Then
+        MsgBox(16, _T("Error"), _T("Could not import the file."), 0, $hParent)
+        Return
+    EndIf
+    _NVDA_Speak(_TF("Imported {1} videos.", $iAdded))
+    MsgBox(64, _T("Success"), _TF("Imported {1} videos.", $iAdded), 0, $hParent)
+EndFunc
+
 Func _IsFavorite($sID)
     If Not FileExists($FAVORITES_FILE) Then Return False
     Local $sContent = FileRead(FileOpen($FAVORITES_FILE, 0 + 256))
     Return StringInStr($sContent, $sID & "|") > 0
 EndFunc
 
+; ---- Bookmarks: one "position|type|id|address|title|note" line each ----
+; type: ya / yv online audio or video, d direct link, f local file, p podcast episode.
+Func _Bookmark_Clean($sText)
+    Return StringReplace(StringRegExpReplace($sText, "[\x00-\x1F]", " "), "|", "/")
+EndFunc
+
+Func _Bookmark_Add($sType, $sID, $sUrl, $sTitle, $iMS)
+    Local $aLines = _RF_Read($BOOKMARKS_FILE)
+    For $i = 0 To UBound($aLines) - 1
+        Local $p = StringSplit($aLines[$i], "|", 2)
+        If UBound($p) < 6 Then ContinueLoop
+        If $p[1] = $sType And $p[2] == $sID And $p[3] == $sUrl And Abs(Int($p[0]) - $iMS) < 2000 Then
+            _ReportStatus(_T("This position is already bookmarked."))
+            Return
+        EndIf
+    Next
+    Local $n = UBound($aLines)
+    ReDim $aLines[$n + 1]
+    $aLines[$n] = Int($iMS) & "|" & $sType & "|" & $sID & "|" & $sUrl & "|" & _Bookmark_Clean($sTitle) & "|"
+    _RF_Write($BOOKMARKS_FILE, $aLines)
+    _ReportStatus(_TF("Bookmark saved at {1}", _FormatTime($iMS / 1000)))
+EndFunc
+
+; Newest bookmarks are listed first: row 0 is the last line of the file.
+Func _Bookmark_Fill($lst, ByRef $aLines, $iSelect = 0)
+    $aLines = _RF_Read($BOOKMARKS_FILE)
+    _GUICtrlListBox_ResetContent($lst)
+    For $i = UBound($aLines) - 1 To 0 Step -1
+        Local $p = StringSplit($aLines[$i], "|", 2)
+        If UBound($p) < 6 Then ContinueLoop
+        Local $sRow = $p[4] & ", " & _FormatTime(Int($p[0]) / 1000)
+        If $p[5] <> "" Then $sRow = $p[5] & ", " & $sRow
+        _GUICtrlListBox_AddString($lst, $sRow)
+    Next
+    Local $iRows = _GUICtrlListBox_GetCount($lst)
+    If $iSelect >= $iRows Then $iSelect = $iRows - 1
+    If $iSelect >= 0 Then _GUICtrlListBox_SetCurSel($lst, $iSelect)
+EndFunc
+
+; The line of the file that belongs to a list row, or -1.
+Func _Bookmark_Line(ByRef $aLines, $iRow)
+    If $iRow < 0 Then Return -1
+    For $i = UBound($aLines) - 1 To 0 Step -1
+        If UBound(StringSplit($aLines[$i], "|", 2)) < 6 Then ContinueLoop
+        If $iRow = 0 Then Return $i
+        $iRow -= 1
+    Next
+    Return -1
+EndFunc
+
+Func _Bookmark_Play($sLine)
+    Local $p = StringSplit($sLine, "|", 2)
+    If $p[1] = "f" And Not FileExists($p[3]) Then
+        _NVDA_Speak(_T("The file no longer exists."))
+        MsgBox(48, _T("Warning"), _T("The file no longer exists."))
+        Return
+    EndIf
+    ; 1 ms rather than 0, so a bookmark at the very start still overrides the remembered position.
+    $g_iStartAtMS = Int($p[0])
+    If $g_iStartAtMS < 1 Then $g_iStartAtMS = 1
+    Switch $p[1]
+        Case "ya", "yv"
+            _PlayYoutubeLink(_VideoLink($p[2]), $p[1] = "ya")
+        Case "f"
+            _PlayLocalAudioFile($p[3])
+        Case "p"
+            _PlayInternal($p[3], $p[4], True, 0, False, $p[2], False, True)
+        Case "d"
+            _PlayInternal($p[3], _T("Direct Link Player"), False, 0, False, "")
+    EndSwitch
+    $g_iStartAtMS = 0
+EndFunc
+
+Func _ShowBookmarks()
+    Local $hGui = GUICreate(_T("Saved Bookmarks"), 400, 530)
+    GUISetBkColor($COLOR_BLUE)
+    GUICtrlCreateLabel(_T("Your bookmarks:"), 10, 10, 380, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    GUICtrlSetFont(-1, 10, 800)
+    Local $lst = GUICtrlCreateList("", 10, 35, 380, 350, BitOR($LBS_NOTIFY, $WS_VSCROLL, $WS_BORDER))
+    Local $btn_play = GUICtrlCreateButton(_T("&Play"), 10, 395, 185, 35)
+    Local $btn_note = GUICtrlCreateButton(_T("Edit &note (F2)"), 205, 395, 185, 35)
+    Local $btn_del = GUICtrlCreateButton(_T("&Delete"), 10, 440, 185, 35)
+    Local $btn_del_all = GUICtrlCreateButton(_T("Delete &all bookmarks"), 205, 440, 185, 35)
+    Local $btn_close = GUICtrlCreateButton(_T("&Close"), 10, 485, 380, 35)
+
+    Local $aLines
+    _Bookmark_Fill($lst, $aLines)
+    GUISetState(@SW_SHOW, $hGui)
+    ControlFocus($hGui, "", $lst)
+
+    Local $hEnter = GUICtrlCreateDummy(), $hEsc = GUICtrlCreateDummy(), $hDel = GUICtrlCreateDummy()
+    Local $aAccel[4][2] = [["{ENTER}", $hEnter], ["{ESC}", $hEsc], ["{DEL}", $hDel], ["{F2}", $btn_note]]
+    GUISetAccelerators($aAccel, $hGui)
+
+    While 1
+        Local $nMsg = _GuiMsg($hGui)
+        If $nMsg = $hEnter Then
+            Local $aBtns[4] = [$btn_note, $btn_del, $btn_del_all, $btn_close]
+            $nMsg = _EnterFocusedButton($hGui, $aBtns)
+            If $nMsg = 0 Then $nMsg = $btn_play
+        EndIf
+        Local $iRow = _GUICtrlListBox_GetCurSel($lst)
+        Local $iLine = _Bookmark_Line($aLines, $iRow)
+        Switch $nMsg
+            Case $GUI_EVENT_CLOSE, $btn_close, $hEsc
+                GUIDelete($hGui)
+                Return
+            Case $btn_play
+                If $iLine < 0 Then ContinueLoop
+                GUISetState(@SW_HIDE, $hGui)
+                _Bookmark_Play($aLines[$iLine])
+                GUISetState(@SW_SHOW, $hGui)
+                WinActivate($hGui)
+                _Bookmark_Fill($lst, $aLines, $iRow)
+                ControlFocus($hGui, "", $lst)
+            Case $btn_note
+                If $iLine < 0 Then ContinueLoop
+                Local $p = StringSplit($aLines[$iLine], "|", 2)
+                Local $sNote = InputBox(_T("Edit note"), _T("Note for this bookmark:"), $p[5], "", 320, 130, Default, Default, 0, $hGui)
+                If @error Then ContinueLoop
+                $aLines[$iLine] = $p[0] & "|" & $p[1] & "|" & $p[2] & "|" & $p[3] & "|" & $p[4] & "|" & _Bookmark_Clean($sNote)
+                _RF_Write($BOOKMARKS_FILE, $aLines)
+                _Bookmark_Fill($lst, $aLines, $iRow)
+                ControlFocus($hGui, "", $lst)
+            Case $btn_del, $hDel
+                If $iLine < 0 Then ContinueLoop
+                If MsgBox(36, _T("Confirm Delete"), _T("Delete this bookmark?"), 0, $hGui) <> 6 Then ContinueLoop
+                _ArrayDelete($aLines, $iLine)
+                _RF_Write($BOOKMARKS_FILE, $aLines)
+                _Bookmark_Fill($lst, $aLines, $iRow)
+                ControlFocus($hGui, "", $lst)
+            Case $btn_del_all
+                If _GUICtrlListBox_GetCount($lst) < 1 Then
+                    _NVDA_Speak(_T("There are no bookmarks."))
+                    ContinueLoop
+                EndIf
+                ; 256 makes No the default button, so a stray Enter deletes nothing.
+                If MsgBox(36 + 256, _T("Confirm Delete"), _T("Are you sure you want to delete all bookmarks?"), 0, $hGui) <> 6 Then ContinueLoop
+                Local $aNone[0]
+                _RF_Write($BOOKMARKS_FILE, $aNone)
+                _Bookmark_Fill($lst, $aLines)
+                _NVDA_Speak(_T("All bookmarks deleted."))
+                ControlFocus($hGui, "", $lst)
+        EndSwitch
+    WEnd
+EndFunc
+
 Func _ShowFavorites()
 
-    $hFavoritesGui = GUICreate(_T("Favorite Videos"), 400, 526)
+    $hFavoritesGui = GUICreate(_T("Favorite Videos"), 400, 566)
     GUISetBkColor($COLOR_BLUE)
     GUICtrlCreateLabel(_T("Your favorite videos:"), 10, 10, 380, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
@@ -7553,10 +8188,14 @@ Func _ShowFavorites()
     Local $btn_dl_fav = GUICtrlCreateButton(_T("Download all favorites (Alt+D)"), 10, 400, 380, 30)
     Local $btn_clear_fav = GUICtrlCreateButton(_T("Clear all favorites"), 10, 440, 380, 30)
     Local $btn_go_back = GUICtrlCreateButton(_T("go back"), 10, 480, 380, 30)
+    Local $btn_export_fav = GUICtrlCreateButton(_T("Export favorites (Alt+X)"), 10, 520, 185, 30)
+    Local $btn_import_fav = GUICtrlCreateButton(_T("Import favorites (Alt+I)"), 205, 520, 185, 30)
 
     Local $dummy_copy = GUICtrlCreateDummy()
+    Local $dummy_copy_short = GUICtrlCreateDummy()
     Local $dummy_browser = GUICtrlCreateDummy()
     Local $dummy_channel = GUICtrlCreateDummy()
+    Local $dummy_channel_web = GUICtrlCreateDummy()
     Local $hDummyAudioFav = GUICtrlCreateDummy()
     Local $hDummyCommentsFav = GUICtrlCreateDummy()
     Local $hDummyEnterFav = GUICtrlCreateDummy()
@@ -7564,11 +8203,15 @@ Func _ShowFavorites()
     Local $hDummyEndFav = GUICtrlCreateDummy()
     Local $hDummyEscFav = GUICtrlCreateDummy()
     Local $hDummyAppsFav = GUICtrlCreateDummy()
-    Local $aAccel[12][2] = [ _
+    Local $aAccel[16][2] = [ _
+        ["!x", $btn_export_fav], _
+        ["!i", $btn_import_fav], _
         ["!d", $btn_dl_fav], _
         ["^k", $dummy_copy], _
+        ["^+k", $dummy_copy_short], _
         ["!b", $dummy_browser], _
         ["!g", $dummy_channel], _
+        ["!+g", $dummy_channel_web], _
         ["^{ENTER}", $hDummyAudioFav], _
         ["^+c", $hDummyCommentsFav], _
         ["{ENTER}", $hDummyEnterFav], _
@@ -7608,6 +8251,10 @@ Func _ShowFavorites()
                     _PlayLoop(_GUICtrlListBox_GetCurSel($lst_results), False)
                 ElseIf $hFocus = GUICtrlGetHandle($btn_dl_fav) Then
                     _DownloadFavorites($hFavoritesGui)
+                ElseIf $hFocus = GUICtrlGetHandle($btn_export_fav) Then
+                    ControlClick($hFavoritesGui, "", $btn_export_fav)
+                ElseIf $hFocus = GUICtrlGetHandle($btn_import_fav) Then
+                    ControlClick($hFavoritesGui, "", $btn_import_fav)
                 ElseIf $hFocus = GUICtrlGetHandle($btn_clear_fav) Then
                     If MsgBox(36, _T("Confirm"), _T("Are you sure you want to clear all favorites?")) = 6 Then
                         _ClearFavorites()
@@ -7634,17 +8281,29 @@ Func _ShowFavorites()
                 Return
             Case $btn_dl_fav
                 _DownloadFavorites($hFavoritesGui)
+            Case $btn_export_fav
+                _List_Export($FAVORITES_FILE, "favorites", $hFavoritesGui)
+            Case $btn_import_fav
+                Local $sImport = _List_ChooseImport($hFavoritesGui)
+                If $sImport <> "" Then
+                    _List_ImportDone(_List_Merge($sImport, $FAVORITES_FILE), $hFavoritesGui)
+                    _LoadFavorites()
+                    _GUICtrlListBox_SetCurSel($lst_results, 0)
+                    ControlFocus($hFavoritesGui, "", $lst_results)
+                EndIf
             Case $btn_clear_fav
                 If MsgBox(36, _T("Confirm"), _T("Are you sure you want to clear all favorites?")) = 6 Then
                     _ClearFavorites()
                     _LoadFavorites()
                 EndIf
             Case $dummy_copy
-                _Action_CopyLink(_GUICtrlListBox_GetCurSel($lst_results))
+                _Action_CopyLinkNow(_GUICtrlListBox_GetCurSel($lst_results), False)
+            Case $dummy_copy_short
+                _Action_CopyLinkNow(_GUICtrlListBox_GetCurSel($lst_results), True)
             Case $dummy_browser
                 _Action_OpenBrowser(_GUICtrlListBox_GetCurSel($lst_results))
-            Case $dummy_channel
-                _Action_GoChannel(_GUICtrlListBox_GetCurSel($lst_results))
+            Case $dummy_channel, $dummy_channel_web
+                _Chan_OpenIndex(_GUICtrlListBox_GetCurSel($lst_results), $nMsg = $dummy_channel)
         EndSwitch
     WEnd
 EndFunc
@@ -7753,7 +8412,7 @@ Func _DownloadFavorites($hFavGui = 0)
     For $i = 1 To $iTotalItems
         _NVDA_Speak(_TF("Downloading item {1} of {2}", $i, $iTotalItems))
         GUICtrlSetData($lbl_fav_item, _TF("Downloading item {1} / {2}", $i, $iTotalItems))
-        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "%(title)s.%(ext)s" -- "' & $aLinks[$i] & '"'
+        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "%(title)s.%(ext)s" -- ' & _QArg($aLinks[$i])
         Local $bFavDone = _RunDownloadWithProgress($sCmd, $prog_fav, $lbl_fav_status, $sFinalDownloadPath)
         If Not $bFavDone Then
             GUIDelete($hProgGui)
@@ -7794,7 +8453,7 @@ Func _LoadFavorites()
             Local $aParts = StringSplit($aLines[$i], "|")
             If $aParts[0] >= 2 Then
                 $iTotalLoaded += 1
-                $sBatch &= $iTotalLoaded & ". " & $aParts[2] & "|"
+                $sBatch &= _ListNum($iTotalLoaded) & $aParts[2] & "|"
                 $aSearchIds[$iTotalLoaded] = $aParts[1]
                 $aSearchTitles[$iTotalLoaded] = $aParts[2]
             EndIf
@@ -7819,8 +8478,10 @@ Func _ShowHistory()
     Local $btn_go_back = GUICtrlCreateButton(_T("Go back (Alt+B)"), 10, 410, 380, 30)
 
     Local $dummy_copy = GUICtrlCreateDummy()
+    Local $dummy_copy_short = GUICtrlCreateDummy()
     Local $dummy_browser = GUICtrlCreateDummy()
     Local $dummy_channel = GUICtrlCreateDummy()
+    Local $dummy_channel_web = GUICtrlCreateDummy()
     Local $hDummyAudioHist = GUICtrlCreateDummy()
     Local $hDummyCommentsFav = GUICtrlCreateDummy()
     Local $hDummyEnterHist = GUICtrlCreateDummy()
@@ -7828,10 +8489,12 @@ Func _ShowHistory()
     Local $hDummyEndHist = GUICtrlCreateDummy()
     Local $hDummyEscHist = GUICtrlCreateDummy()
     Local $hDummyAppsHist = GUICtrlCreateDummy()
-    Local $aAccel[12][2] = [ _
+    Local $aAccel[14][2] = [ _
         ["^k", $dummy_copy], _
+        ["^+k", $dummy_copy_short], _
         ["!b", $btn_go_back], _
         ["!g", $dummy_channel], _
+        ["!+g", $dummy_channel_web], _
         ["^{ENTER}", $hDummyAudioHist], _
         ["^+c", $hDummyCommentsFav], _
         ["{ENTER}", $hDummyEnterHist], _
@@ -7915,11 +8578,13 @@ Func _ShowHistory()
                     ControlFocus($hHistoryGui, "", $lst_results)
                 EndIf
             Case $dummy_copy
-                _Action_CopyLink(_GUICtrlListBox_GetCurSel($lst_results))
+                _Action_CopyLinkNow(_GUICtrlListBox_GetCurSel($lst_results), False)
+            Case $dummy_copy_short
+                _Action_CopyLinkNow(_GUICtrlListBox_GetCurSel($lst_results), True)
             Case $dummy_browser
                 _Action_OpenBrowser(_GUICtrlListBox_GetCurSel($lst_results))
-            Case $dummy_channel
-                _Action_GoChannel(_GUICtrlListBox_GetCurSel($lst_results))
+            Case $dummy_channel, $dummy_channel_web
+                _Chan_OpenIndex(_GUICtrlListBox_GetCurSel($lst_results), $nMsg = $dummy_channel)
         EndSwitch
     WEnd
 EndFunc
@@ -7953,7 +8618,15 @@ Func _LoadHistory()
     ReDim $aSearchTypes[$aHistoryLines[0] + 1]
     Local $sBatch = ""
 
-    For $i = $aHistoryLines[0] To 1 Step -1
+    ; The file is stored oldest first, so read it backwards to show the newest at the top
+    Local $iFirst = $aHistoryLines[0], $iLast = 1, $iStep = -1
+    If $g_iHistoryOrder = 1 Then
+        $iFirst = 1
+        $iLast = $aHistoryLines[0]
+        $iStep = 1
+    EndIf
+
+    For $i = $iFirst To $iLast Step $iStep
         Local $sLine = $aHistoryLines[$i]
         If $sLine = "" Then ContinueLoop
 
@@ -7965,9 +8638,9 @@ Func _LoadHistory()
             If $sType = "local_audio" Then ContinueLoop
 
             $iTotalLoaded += 1
-            Local $sDisplayTitle = $iTotalLoaded & ". " & $sTitle
+            Local $sDisplayTitle = _ListNum($iTotalLoaded) & $sTitle
             If $sType = "playlist" Then
-                $sDisplayTitle &= " [Playlist]"
+                $sDisplayTitle &= " " & _T("[Playlist]")
             EndIf
             $sBatch &= $sDisplayTitle & "|"
 
@@ -8119,124 +8792,22 @@ Func _Check_YTDLP_Update($bSilent = False)
 
             Local $iMsg = MsgBox(36, _T("Update Available"), _TF("{1}\n\nDo you want to download it now?", $sVerInfo))
             If $iMsg = 6 Then
-                If _VLC_Direct_Init() Then
-                    If Not $g_bMuteAppSounds Then _VLC_Direct_Play("file:///" & StringReplace(@ScriptDir & "\sounds\updating_yt-dlp.wav", "\", "/"))
-                    _VLC_Direct_SetVolume($g_iAppVolume)
-                Else
-                    _AppPlaySoundW(@ScriptDir & "\sounds\updating_yt-dlp.wav", 0x0009)
-                EndIf
-
-                $downloadtext = _T("please wait...")
-                $downloadGui = GuiCreate(_T("downloading update..."), 400, 100, -1, -1)
-                GuiSetBkColor($COLOR_WHITE)
-                GuiCtrlCreateLabel($downloadtext, 40, 40)
-
-                Local $hDummySpaceUpdate = GUICtrlCreateDummy()
-                Local $hDummyHUpdate = GUICtrlCreateDummy()
-                Local $hDummyPgUpUpdate = GUICtrlCreateDummy()
-                Local $hDummyPgDnUpdate = GUICtrlCreateDummy()
-                Local $hDummy1Update = GUICtrlCreateDummy()
-                Local $hDummy2Update = GUICtrlCreateDummy()
-                Local $hDummy3Update = GUICtrlCreateDummy()
-                Local $aAccelUpdate[7][2] = [ _
-                    ["{SPACE}", $hDummySpaceUpdate], _
-                    ["h", $hDummyHUpdate], _
-                    ["{PGUP}", $hDummyPgUpUpdate], _
-                    ["{PGDN}", $hDummyPgDnUpdate], _
-                    ["1", $hDummy1Update], _
-                    ["2", $hDummy2Update], _
-                    ["3", $hDummy3Update] _
-                ]
-                GUISetAccelerators($aAccelUpdate, $downloadGui)
-
-                GuiSetState(@SW_SHOW, $downloadGui)
-                Local $sDownloadURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
-                DirCreate(@ScriptDir & "\lib")
-                Local $sSavePathTemp = @ScriptDir & "\lib\yt-dlp.exe.new"
-                Local $sSavePathFinal = @ScriptDir & "\lib\yt-dlp.exe"
-
-                ProgressOn(_T("Downloading Update"), _T("Please wait while downloading..."), "0%")
-                $g_sUpdateStatus = _T("downloading")
-                $g_iUpdatePct = 0
-
-                Local $hDownload = InetGet($sDownloadURL, $sSavePathTemp, 1, 1)
-
-                Do
-                    Local $msg = GUIGetMsg()
-                    Select
-                        Case $msg = $hDummySpaceUpdate
-                            _ReportStatus(_TF("Downloaded {1}%", $g_iUpdatePct))
-                        Case $msg = $hDummyHUpdate
-                            _ReportStatus($g_sUpdateStatus)
-                        Case $msg = $hDummyPgUpUpdate
-                            _StepAppVolume(1)
-                        Case $msg = $hDummyPgDnUpdate
-                            _StepAppVolume(-1)
-                        Case $msg = $hDummy1Update
-                            _ReportStatus(_TF("File size: {1}", _FormatBytes($g_iUpdateFileSize)))
-                        Case $msg = $hDummy2Update
-                            _ReportStatus(_TF("Total downloaded: {1}", _FormatBytes($g_iUpdateBytesRead)))
-                        Case $msg = $hDummy3Update
-                            _ReportStatus(_TF("Total remaining: {1}", _FormatBytes($g_iUpdateFileSize - $g_iUpdateBytesRead)))
-                    EndSelect
-
-                    Sleep(10)
-                    If _VLC_Direct_GetState() = 6 Then
-                        If Not $g_bMuteAppSounds Then _VLC_Direct_Play("file:///" & StringReplace(@ScriptDir & "\sounds\updating_yt-dlp.wav", "\", "/"))
-                        _VLC_Direct_SetVolume($g_iAppVolume)
-                    EndIf
-                    $g_iUpdateBytesRead = InetGetInfo($hDownload, 0)
-                    $g_iUpdateFileSize = InetGetInfo($hDownload, 1)
-
-                    If $g_iUpdateFileSize > 0 Then
-                        $g_iUpdatePct = Round(($g_iUpdateBytesRead / $g_iUpdateFileSize) * 100)
-                        ProgressSet($g_iUpdatePct, _TF("{1}% complete", $g_iUpdatePct))
-                    Else
-                        ProgressSet(0, _T("Connecting..."))
-                    EndIf
-
-                Until InetGetInfo($hDownload, 2)
-
-                Local $bSuccess = InetGetInfo($hDownload, 3)
-                Local $iError = InetGetInfo($hDownload, 4)
-                InetClose($hDownload)
-                _VLC_Direct_Stop()
-                DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
-
-                ProgressOff()
-                GuiDelete($downloadGui)
-
-                If Not $bSuccess Then
-                    _MsgLog(16, _T("Error"), _TF("Download failed. Error code: {1}", $iError))
-                    FileDelete($sSavePathTemp)
-                    Return
-                EndIf
-
-                If FileExists($sSavePathTemp) And FileGetSize($sSavePathTemp) > 0 Then
-                    While ProcessExists("yt-dlp.exe")
-                        ProcessClose("yt-dlp.exe")
-                        Sleep(50)
-                    WEnd
-
-                    Sleep(100)
-
-                    FileDelete($sSavePathFinal)
-                    If FileMove($sSavePathTemp, $sSavePathFinal, 1) Then
-                        Local $bDenoOk = _Update_Deno()
-                        _AppSoundPlay("sounds/updated_yt-dlp.wav")
-                        Local $sOkMsg = _T("yt-dlp has been updated successfully!")
-                        If $bDenoOk Then $sOkMsg &= @CRLF & _T("Deno (JavaScript runtime) is ready.")
-                        MsgBox(64, _T("Success"), $sOkMsg)
-        _AppSoundPlay("sounds/restart.wav")
-                        If MsgBox(4, _T("Restart Required"), _T("The software needs to restart to apply the update. Restart now?")) = 6 Then
-                            ShellExecute(@ScriptFullPath, "/restart")
-                            Exit
-                        EndIf
-                    Else
-                        _MsgLog(16, _T("Error"), _T("Failed to replace yt-dlp.exe. Please close any programs using it and try again."))
-                        FileDelete($sSavePathTemp)
+                _UpdMusic_Start()
+                If _YT_InstallYtdlp() Then
+                    Local $bDenoOk = _Update_Deno()
+                    _UpdMusic_Stop()
+                    _YT_BuildCommand()
+                    _AppSoundPlay("sounds/updated_yt-dlp.wav")
+                    Local $sOkMsg = _T("yt-dlp has been updated successfully!")
+                    If $bDenoOk Then $sOkMsg &= @CRLF & _T("Deno (JavaScript runtime) is ready.")
+                    MsgBox(64, _T("Success"), $sOkMsg)
+                    _AppSoundPlay("sounds/restart.wav")
+                    If MsgBox(4, _T("Restart Required"), _T("The software needs to restart to apply the update. Restart now?")) = 6 Then
+                        ShellExecute(@ScriptFullPath, "/restart")
+                        Exit
                     EndIf
                 EndIf
+                _UpdMusic_Stop()
             EndIf
         Else
             _Check_Deno_Update($bSilent, True)
@@ -8316,7 +8887,11 @@ Func _Check_Deno_Update($bSilent = False, $bYtdlpLatest = False)
     EndIf
     If MsgBox(36, _T("Deno Update"), _TF("{1}\n\nDo you want to download it now?", $sMsg)) <> 6 Then Return
 
-    If _Update_Deno() Then
+    _UpdMusic_Start()
+    Local $bDenoDone = _Update_Deno()
+    _UpdMusic_Stop()
+    If $bDenoDone Then
+        _YT_BuildCommand()
         _AppSoundPlay("sounds/updated_yt-dlp.wav")
         MsgBox(64, _T("Success"), _T("Deno has been updated successfully!"))
         _AppSoundPlay("sounds/restart.wav")
@@ -8335,43 +8910,27 @@ Func _Update_Deno()
     _AppLog("UPDATE", "deno local=" & $sLocal & " latest=" & $sLatest)
     If $sLocal <> "0" And ($sLatest = "" Or $sLocal = $sLatest) Then Return True
 
-    DirCreate(@ScriptDir & "\lib")
-    Local $sZip = @ScriptDir & "\lib\deno_download.zip"
-    Local $sTmpDir = @ScriptDir & "\lib\deno_tmp"
+    DirCreate($YT_COMPONENTS_DIR)
+    Local $sZip = $YT_COMPONENTS_DIR & "\deno_download.zip"
+    Local $sTmpDir = $YT_COMPONENTS_DIR & "\deno_tmp"
     FileDelete($sZip)
     DirRemove($sTmpDir, 1)
 
     _ReportStatus(_T("Downloading Deno, please wait"))
-    ProgressOn(_T("Downloading Deno"), _T("Please wait while downloading Deno..."), "0%")
-    Local $hDl = InetGet($sUrl, $sZip, 1, 1)
-    Local $iRead, $iSize, $iPct
-    Do
-        Sleep(50)
-        $iRead = InetGetInfo($hDl, 0)
-        $iSize = InetGetInfo($hDl, 1)
-        If $iSize > 0 Then
-            $iPct = Round(($iRead / $iSize) * 100)
-            ProgressSet($iPct, _TF("{1}% complete", $iPct))
-        Else
-            ProgressSet(0, _T("Connecting..."))
-        EndIf
-    Until InetGetInfo($hDl, 2)
-    Local $bOk = InetGetInfo($hDl, 3)
-    Local $iErr = InetGetInfo($hDl, 4)
-    InetClose($hDl)
-    ProgressOff()
-
-    If Not $bOk Or Not FileExists($sZip) Or FileGetSize($sZip) = 0 Then
+    Local $iErr = 0
+    If Not _DownloadWithMusic($sUrl, $sZip, _T("Downloading Deno"), $iErr) Then
+        _UpdMusic_Stop()
         _MsgLog(16, _T("Error"), _TF("Failed to download Deno. Error code: {1}", $iErr))
         FileDelete($sZip)
         Return False
     EndIf
 
     _ReportStatus(_T("Extracting Deno"))
-    RunWait('powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' & $sZip & ''' -DestinationPath ''' & $sTmpDir & ''' -Force"', @ScriptDir, @SW_HIDE)
+    RunWait('powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' & _PSQuote($sZip) & ''' -DestinationPath ''' & _PSQuote($sTmpDir) & ''' -Force"', @ScriptDir, @SW_HIDE)
     FileDelete($sZip)
 
     If Not FileExists($sTmpDir & "\deno.exe") Then
+        _UpdMusic_Stop()
         _MsgLog(16, _T("Error"), _T("Could not find deno.exe in the downloaded Deno package."))
         DirRemove($sTmpDir, 1)
         Return False
@@ -8390,6 +8949,7 @@ Func _Update_Deno()
     DirRemove($sTmpDir, 1)
 
     If Not $bMoved Then
+        _UpdMusic_Stop()
         _MsgLog(16, _T("Error"), _T("Failed to install deno.exe. Please close any programs using it and try again."))
         Return False
     EndIf
@@ -8603,8 +9163,12 @@ Func _CheckGithubUpdate($bSilent = False)
                 If FileExists($sSavePath) And FileGetSize($sSavePath) > 0 Then
                 _AppSoundPlay("sounds/updated.wav")
                 MsgBox(64, _T("Success"), _TF("Downloaded successfully!\nFile saved as: {1}", $sSavePath))
-Run("unzip.exe")
-Exit
+                Local $iUnzip = Run('"' & @ScriptDir & '\unzip.exe"', @ScriptDir)
+                If @error Or $iUnzip = 0 Then
+                    _MsgLog(16, _T("Error"), _TF("Could not start unzip.exe, so the update was not installed.\nThe downloaded file was saved as: {1}", $sSavePath))
+                    Return
+                EndIf
+                Exit
                 EndIf
             EndIf
         Else
@@ -8718,6 +9282,246 @@ Func _StripMarkdown($sText)
     Return $sText
 EndFunc
 
+Func _UpdMusic_Play()
+    If Not $g_bMuteAppSounds Then _VLC_Direct_Play("file:///" & StringReplace(@ScriptDir & "\sounds\updating_yt-dlp.wav", "\", "/"))
+    _VLC_Direct_SetVolume($g_iAppVolume)
+EndFunc
+
+; Returns True only when this call started the music.
+Func _UpdMusic_Start()
+    If $g_bUpdMusic Then Return False
+    $g_bUpdMusic = True
+    If _VLC_Direct_Init() Then
+        _UpdMusic_Play()
+    Else
+        _AppPlaySoundW(@ScriptDir & "\sounds\updating_yt-dlp.wav", 0x0009)
+    EndIf
+    Return True
+EndFunc
+
+Func _UpdMusic_Stop()
+    If Not $g_bUpdMusic Then Return
+    $g_bUpdMusic = False
+    _VLC_Direct_Stop()
+    DllCall("winmm.dll", "int", "PlaySoundW", "ptr", 0, "ptr", 0, "dword", 0)
+EndFunc
+
+; Download window with progress, music and the usual status keys.
+Func _DownloadWithMusic($sUrl, $sSave, $sTitle, ByRef $iError)
+    Local $hGui = GUICreate($sTitle, 400, 100, -1, -1)
+    GUISetBkColor($COLOR_WHITE)
+    GUICtrlCreateLabel(_T("please wait..."), 40, 40)
+    Local $aKeys[7] = ["{SPACE}", "h", "{PGUP}", "{PGDN}", "1", "2", "3"], $aDummy[7], $aAcc[7][2]
+    For $i = 0 To 6
+        $aDummy[$i] = GUICtrlCreateDummy()
+        $aAcc[$i][0] = $aKeys[$i]
+        $aAcc[$i][1] = $aDummy[$i]
+    Next
+    GUISetAccelerators($aAcc, $hGui)
+    GUISetState(@SW_SHOW, $hGui)
+    ProgressOn($sTitle, _T("Please wait while downloading..."), "0%")
+    $g_sUpdateStatus = _T("downloading")
+    $g_iUpdatePct = 0
+    Local $hDl = InetGet($sUrl, $sSave, 1, 1)
+    Do
+        Local $msg = GUIGetMsg()
+        Switch $msg
+            Case $aDummy[0]
+                _ReportStatus(_TF("Downloaded {1}%", $g_iUpdatePct))
+            Case $aDummy[1]
+                _ReportStatus($g_sUpdateStatus)
+            Case $aDummy[2]
+                _StepAppVolume(1)
+            Case $aDummy[3]
+                _StepAppVolume(-1)
+            Case $aDummy[4]
+                _ReportStatus(_TF("File size: {1}", _FormatBytes($g_iUpdateFileSize)))
+            Case $aDummy[5]
+                _ReportStatus(_TF("Total downloaded: {1}", _FormatBytes($g_iUpdateBytesRead)))
+            Case $aDummy[6]
+                _ReportStatus(_TF("Total remaining: {1}", _FormatBytes($g_iUpdateFileSize - $g_iUpdateBytesRead)))
+        EndSwitch
+        Sleep(10)
+        If $g_bUpdMusic And _VLC_Direct_GetState() = 6 Then _UpdMusic_Play()
+        $g_iUpdateBytesRead = InetGetInfo($hDl, 0)
+        $g_iUpdateFileSize = InetGetInfo($hDl, 1)
+        If $g_iUpdateFileSize > 0 Then
+            $g_iUpdatePct = Round(($g_iUpdateBytesRead / $g_iUpdateFileSize) * 100)
+            ProgressSet($g_iUpdatePct, _TF("{1}% complete", $g_iUpdatePct))
+        Else
+            ProgressSet(0, _T("Connecting..."))
+        EndIf
+    Until InetGetInfo($hDl, 2)
+    Local $bOk = InetGetInfo($hDl, 3)
+    $iError = InetGetInfo($hDl, 4)
+    InetClose($hDl)
+    ProgressOff()
+    GUIDelete($hGui)
+    Return $bOk And FileGetSize($sSave) > 0
+EndFunc
+
+Func _YT_InstallYtdlp()
+    DirCreate($YT_COMPONENTS_DIR)
+    Local $sTemp = $YT_DLP_PATH & ".new", $iErr = 0
+    If Not _DownloadWithMusic("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", $sTemp, _T("Downloading yt-dlp"), $iErr) Then
+        _UpdMusic_Stop()
+        _MsgLog(16, _T("Error"), _TF("Download failed. Error code: {1}", $iErr))
+        FileDelete($sTemp)
+        Return False
+    EndIf
+    Local $iTry = 0
+    While ProcessExists("yt-dlp.exe") And $iTry < 40
+        ProcessClose("yt-dlp.exe")
+        Sleep(50)
+        $iTry += 1
+    WEnd
+    Sleep(100)
+    If Not FileMove($sTemp, $YT_DLP_PATH, 1) Then
+        _UpdMusic_Stop()
+        _MsgLog(16, _T("Error"), _T("Failed to replace yt-dlp.exe. Please close any programs using it and try again."))
+        FileDelete($sTemp)
+        Return False
+    EndIf
+    Return True
+EndFunc
+
+Func _YT_DownloadComponents()
+    If Ping("github.com", 2000) = 0 And Ping("google.com", 2000) = 0 Then
+        _MsgLog(48, _T("YouTube components"), _T("No internet connection."))
+        Return False
+    EndIf
+    _UpdMusic_Start()
+    Local $bYt = _YT_InstallYtdlp()
+    Local $bDeno = False
+    If $bYt Then $bDeno = _Update_Deno()
+    _UpdMusic_Stop()
+    _YT_BuildCommand()
+    If Not $bYt Or Not $bDeno Then Return False
+    _AppSoundPlay("sounds/updated_yt-dlp.wav")
+    MsgBox(64, _T("Success"), _T("YouTube components have been downloaded successfully!"))
+    _AppSoundPlay("sounds/restart.wav")
+    If MsgBox(36, _T("Restart Required"), _T("The software needs to restart to use the YouTube components. Restart now?"), 0, $mainform) = 6 Then
+        ShellExecute(@ScriptFullPath, "/restart")
+        Exit
+    EndIf
+    Return True
+EndFunc
+
+Func _YT_AskDownloadOnStartup()
+    If FileExists($YT_DLP_PATH) And FileExists($YT_DENO_PATH) Then Return
+    _AppSoundPlay("sounds/update_yt-dlp.wav")
+    If MsgBox(36, _T("YouTube components"), _TF("YouTube components (yt-dlp and Deno) are not installed. Do you want to download them now?\n\nIf you choose No, you can download them later from the Help menu."), 0, $mainform) = 6 Then _YT_DownloadComponents()
+EndFunc
+
+Func _YT_MenuDownloadComponents()
+    If FileExists($YT_DLP_PATH) And FileExists($YT_DENO_PATH) Then
+        If MsgBox(36, _T("YouTube components"), _T("YouTube components are already installed. Do you want to download them again?"), 0, $mainform) <> 6 Then Return
+    EndIf
+    _AppSoundPlay("sounds/update_yt-dlp.wav")
+    _YT_DownloadComponents()
+EndFunc
+
+Func _YT_Require($hParent = 0)
+    If FileExists($YT_DLP_PATH) Then Return True
+    _MsgLog(48, _T("YouTube components"), _T("YouTube components are not installed. Choose Download YouTube Components in the Help menu."), 0, $hParent)
+    Return False
+EndFunc
+
+; Quotes one program argument, so text from a link can never add arguments or commands.
+Func _QArg($sText)
+    $sText = StringRegExpReplace($sText, "[\x00-\x1F\x7F]", "")
+    $sText = StringRegExpReplace($sText, '(\\*)"', '$1$1\\"')
+    $sText = StringRegExpReplace($sText, '(\\+)$', '$1$1')
+    Return '"' & $sText & '"'
+EndFunc
+
+; Text placed inside a single-quoted PowerShell string.
+Func _PSQuote($sText)
+    Return StringRegExpReplace($sText, "(['\x{2018}\x{2019}\x{201A}\x{201B}])", "$1$1")
+EndFunc
+
+; Only web addresses are ever handed to the shell.
+Func _OpenWeb($sUrl)
+    $sUrl = StringStripWS(StringRegExpReplace($sUrl, "[\x00-\x1F\x7F]", ""), 3)
+    $sUrl = StringReplace(StringReplace($sUrl, '"', "%22"), " ", "%20")
+    If Not StringRegExp($sUrl, "(?i)^https?://") Then
+        If Not StringRegExp($sUrl, "(?i)^[a-z0-9-]+(\.[a-z0-9-]+)+(/|$)") Then
+            _MsgLog(16, _T("Error"), _T("This is not a valid web link."))
+            Return False
+        EndIf
+        $sUrl = "https://" & $sUrl
+    EndIf
+    Return ShellExecute($sUrl)
+EndFunc
+
+Func _ListNum($i)
+    Return $g_bListNumbers ? $i & ". " : ""
+EndFunc
+
+Func _CopiedBox($sText, $hParent = 0)
+    If Not IsHWnd($hParent) Then
+        $hParent = WinGetHandle("[ACTIVE]")
+        If Not IsHWnd($hParent) Or WinGetProcess($hParent) <> @AutoItPID Then $hParent = 0
+    EndIf
+    MsgBox(64, _T("Copy link"), $sText, 0, $hParent)
+EndFunc
+
+; ----- Navigate to the channel -----
+Func _Chan_Resolve($sID, ByRef $sChan, ByRef $sName, $hParent)
+    If _IsSoundCloudLink($sID) Then
+        $sChan = _SC_ArtistUrl($sID)
+        $sName = StringRegExpReplace(StringRegExpReplace($sChan, "/+$", ""), "^.*/", "")
+        Return True
+    EndIf
+    If StringRegExp($sID, "^(UC[\w-]{20,}|@[^/\s]+)$") Then
+        $sChan = $sID
+        If $sName = "" Then $sName = $sID
+        Return True
+    EndIf
+    If Not _YT_Require($hParent) Then Return False
+    If _YTS_ResolveChannel($sID, $sChan, $sName, $hParent) Then Return True
+    _MsgLog(16, _T("Error"), _T("Cannot get channel URL."), 0, $hParent)
+    Return False
+EndFunc
+
+Func _Chan_OpenBrowser($sID, $hParent = 0)
+    Local $sChan = "", $sName = ""
+    If Not _Chan_Resolve($sID, $sChan, $sName, $hParent) Then Return
+    If _IsWebLink($sChan) Then
+        _OpenWeb($sChan)
+    Else
+        _OpenWeb("https://www.youtube.com/" & (StringLeft($sChan, 1) = "@" ? "" : "channel/") & $sChan)
+    EndIf
+EndFunc
+
+Func _Chan_OpenApp($sID, $sTitle = "", $hParent = 0)
+    Local $sChan = "", $sName = $sTitle
+    If Not _Chan_Resolve($sID, $sChan, $sName, $hParent) Then Return
+    _ShowChannelVideos($sChan, $sName)
+    If IsHWnd($hParent) Then
+        GUISwitch($hParent)
+        WinActivate($hParent)
+    EndIf
+EndFunc
+
+Func _Chan_OpenIndex($iIndex, $bInApp)
+    If $iIndex < 0 Or $iIndex >= UBound($aSearchIds) - 1 Then Return
+    If Not $bInApp Then Return _Chan_OpenBrowser($aSearchIds[$iIndex + 1])
+    Local $sTitle = ""
+    If UBound($aSearchTypes) > $iIndex + 1 Then
+        If $aSearchTypes[$iIndex + 1] = "channel" Then $sTitle = $aSearchTitles[$iIndex + 1]
+    EndIf
+    _Chan_OpenApp($aSearchIds[$iIndex + 1], $sTitle)
+EndFunc
+
+; Set by the player; the channel list opens once the player has closed.
+Func _Chan_OpenPending()
+    If $g_sOpenChan = "" Then Return
+    Local $sChan = $g_sOpenChan, $sName = $g_sOpenChanName
+    $g_sOpenChan = ""
+    _ShowChannelVideos($sChan, $sName)
+EndFunc
+
 Func _Get_YTDLP_LocalVersion()
     If Not FileExists($YT_DLP_PATH) Then Return "0"
     Local $pid = Run('"' & $YT_DLP_PATH & '" --version', @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
@@ -8727,21 +9531,36 @@ Func _Get_YTDLP_LocalVersion()
     Return StringRegExpReplace(StringStripWS($sVer, 3), "[^0-9.]", "")
 EndFunc
 
+Func _Settings_EnterTarget($hGui, $aBtns, $idList, $idListBtn, $idOk)
+    Local $sFocus = ControlGetFocus($hGui)
+    Local $hFocus = ControlGetHandle($hGui, "", $sFocus)
+    If StringLeft($sFocus, 8) = "ComboBox" Then
+        Local $aDropped = DllCall("user32.dll", "lresult", "SendMessageW", "hwnd", $hFocus, "uint", 0x0157, "wparam", 0, "lparam", 0)
+        If Not @error And $aDropped[0] Then
+            DllCall("user32.dll", "lresult", "SendMessageW", "hwnd", $hFocus, "uint", 0x014F, "wparam", 0, "lparam", 0)
+            Return 0
+        EndIf
+    EndIf
+    If $hFocus = GUICtrlGetHandle($idList) Then Return $idListBtn
+    Local $idBtn = _EnterFocusedButton($hGui, $aBtns)
+    If $idBtn Then Return $idBtn
+    Return $idOk
+EndFunc
+
 Func _ShowSettings()
     Local $aAudioDevices = _VLC_GetAudioOutputs()
-    $g_hSettingsGui = GUICreate(_T("Settings"), 450, 720, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP))
+    $g_hSettingsGui = GUICreate(_T("Settings"), 600, 744, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU, $WS_POPUP))
     $g_iSettingsHelpCount = 0
     GUISwitch($g_hSettingsGui)
     GUISetBkColor($COLOR_BLUE)
     GUISetFont(9, 400, 0, "Segoe UI")
 
-    $g_hSettingsTab = GUICtrlCreateTab(10, 10, 430, 635)
+    $g_hSettingsTab = GUICtrlCreateTab(10, 10, 580, 684)
 
     $g_hSettingsDummyNext = GUICtrlCreateDummy()
     $g_hSettingsDummyPrev = GUICtrlCreateDummy()
     Local $hDummyEnterSet = GUICtrlCreateDummy()
     Local $aAccelSettings[3][2] = [["^{TAB}", $g_hSettingsDummyNext], ["^+{TAB}", $g_hSettingsDummyPrev], ["{ENTER}", $hDummyEnterSet]]
-    Local $bEnterAccSet = True
     GUISetAccelerators($aAccelSettings, $g_hSettingsGui)
 
     Local $aTabItems[7]
@@ -8800,6 +9619,38 @@ Func _ShowSettings()
     If $g_bCheckSubsOnStart Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
+    Local $chk_SB = GUICtrlCreateCheckbox(_T("Enable SponsorBlock (Auto-skip sponsor segments)"), 30, 385, 380, 20)
+    If $g_bSBEnabled Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $chk_SBSponsor = GUICtrlCreateCheckbox(_T("Sponsor (Paid promotion, ad segments)"), 50, 415, 380, 20)
+    If $g_bSBSponsor Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $chk_SBIntro = GUICtrlCreateCheckbox(_T("Intro (Lengthy creator intro or animation)"), 50, 440, 380, 20)
+    If $g_bSBIntro Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $chk_SBOutro = GUICtrlCreateCheckbox(_T("Outro (End cards and credits)"), 50, 465, 380, 20)
+    If $g_bSBOutro Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $chk_SBSelfPromo = GUICtrlCreateCheckbox(_T("Self-promotion (Merch, secondary channels)"), 50, 490, 380, 20)
+    If $g_bSBSelfPromo Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $chk_SBInteraction = GUICtrlCreateCheckbox(_T("Interaction (Reminders to like or subscribe)"), 50, 515, 380, 20)
+    If $g_bSBInteraction Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $chk_SBAlways = GUICtrlCreateCheckbox(_T("Also skip after seeking or pressing Home"), 50, 540, 380, 20)
+    If $g_bSBAlwaysSkip Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $aSBSub[6] = [$chk_SBSponsor, $chk_SBIntro, $chk_SBOutro, $chk_SBSelfPromo, $chk_SBInteraction, $chk_SBAlways]
+    If Not $g_bSBEnabled Then
+        For $i = 0 To UBound($aSBSub) - 1
+            GUICtrlSetState($aSBSub[$i], BitOR($GUI_HIDE, $GUI_DISABLE))
+        Next
+    EndIf
+
+    Local $inp_SBCredit = GUICtrlCreateEdit(_T("Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/"), 30, 568, 380, 45, BitOR($ES_READONLY, $ES_MULTILINE, $WS_TABSTOP))
+    _AllowUIPI($inp_SBCredit)
+    Local $btn_SBSite = GUICtrlCreateButton(_T("Open SponsorBlock website"), 30, 616, 250, 26)
+
     $aTabItems[1] = GUICtrlCreateTabItem(_T("Player"))
     GUICtrlCreateLabel(_T("Player Settings"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -8848,81 +9699,113 @@ Func _ShowSettings()
     GUICtrlSetColor(-1, 0xFFFFFF)
     Local $cbo_AfterAction = GUICtrlCreateCombo("", 180, 170, 230, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select the action to take after the video finishes"))
-    GUICtrlSetData(-1, _TL("Close the player|Replay video|Do nothing"), _T("Do nothing"))
-    If $g_iAfterVideoAction = 0 Then
-        _GUICtrlComboBox_SetCurSel($cbo_AfterAction, 0)
-    ElseIf $g_iAfterVideoAction = 1 Then
-        _GUICtrlComboBox_SetCurSel($cbo_AfterAction, 1)
-    ElseIf $g_iAfterVideoAction = 2 Then
-        _GUICtrlComboBox_SetCurSel($cbo_AfterAction, 2)
-    EndIf
+    GUICtrlSetData(-1, _TL("Close the player|Replay video|Do nothing|Next video"), _T("Do nothing"))
+    _GUICtrlComboBox_SetCurSel($cbo_AfterAction, ($g_iAfterVideoAction >= 0 And $g_iAfterVideoAction <= 3) ? $g_iAfterVideoAction : 2)
 
-    GUICtrlCreateLabel(_T("Fast Forward Interval (Seconds):"), 30, 210, 200, 20)
+    Local $chk_AutoPlay = GUICtrlCreateCheckbox(_T("Auto play next track"), 30, 202, 230, 20)
+    If $g_bAutoPlay Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $inp_FFStep = GUICtrlCreateInput(String($g_iFFStep), 230, 205, 50, 20, 0x2000)
 
-    GUICtrlCreateLabel(_T("Rewind Interval (Seconds):"), 30, 240, 200, 20)
+    Local $chk_Repeat = GUICtrlCreateCheckbox(_T("Repeat"), 270, 202, 140, 20)
+    If $g_bRepeat Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $inp_RWStep = GUICtrlCreateInput(String($g_iRWStep), 230, 235, 50, 20, 0x2000)
 
-    Local $chk_ContinueWatching = GUICtrlCreateCheckbox(_T("Continue watching (Resume from last position)"), 30, 270, 380, 20)
+    GUICtrlCreateLabel(_T("Fast Forward Interval (Seconds):"), 30, 234, 200, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $inp_FFStep = GUICtrlCreateInput(String($g_iFFStep), 230, 229, 50, 20, 0x2000)
+
+    GUICtrlCreateLabel(_T("Rewind Interval (Seconds):"), 30, 264, 200, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $inp_RWStep = GUICtrlCreateInput(String($g_iRWStep), 230, 259, 50, 20, 0x2000)
+
+    Local $chk_ContinueWatching = GUICtrlCreateCheckbox(_T("Continue watching (Resume from last position)"), 30, 294, 380, 20)
     If $g_bContinueWatching Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    Local $chk_SaveHistory = GUICtrlCreateCheckbox(_T("Save watch history"), 30, 300, 380, 20)
+    Local $chk_SaveHistory = GUICtrlCreateCheckbox(_T("Save watch history"), 30, 324, 380, 20)
     If $g_bSaveHistory Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    Local $chk_SaveSearchHistory = GUICtrlCreateCheckbox(_T("Save search history"), 30, 330, 380, 20)
+    Local $lbl_HistoryOrder = GUICtrlCreateLabel(_T("Watch history order:"), 30, 354, 150, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $cbo_HistoryOrder = GUICtrlCreateCombo("", 180, 350, 230, 20, $CBS_DROPDOWNLIST)
+    GUICtrlSetTip(-1, _T("Select where the most recently watched video appears in Watch History"))
+    GUICtrlSetData(-1, _TL("Newest at the top|Newest at the bottom"))
+    _GUICtrlComboBox_SetCurSel($cbo_HistoryOrder, $g_iHistoryOrder)
+
+    Local $chk_SaveSearchHistory = GUICtrlCreateCheckbox(_T("Save search history"), 30, 376, 380, 20)
     If $g_bSaveSearchHistory Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    GUICtrlCreateLabel(_T("Play button action:"), 30, 365, 110, 20)
+    Local $lbl_SearchOrder = GUICtrlCreateLabel(_T("Search history order:"), 30, 406, 150, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $cbo_PlayAction = GUICtrlCreateCombo("", 140, 360, 270, 20, $CBS_DROPDOWNLIST)
+    Local $cbo_SearchOrder = GUICtrlCreateCombo("", 180, 402, 230, 20, $CBS_DROPDOWNLIST)
+    GUICtrlSetTip(-1, _T("Select where your most recent search appears in Search History"))
+    GUICtrlSetData(-1, _TL("Newest at the top|Newest at the bottom"))
+    _GUICtrlComboBox_SetCurSel($cbo_SearchOrder, $g_iSearchHistoryOrder)
+    If Not $g_bSaveHistory Then
+        GUICtrlSetState($lbl_HistoryOrder, BitOR($GUI_HIDE, $GUI_DISABLE))
+        GUICtrlSetState($cbo_HistoryOrder, BitOR($GUI_HIDE, $GUI_DISABLE))
+    EndIf
+    If Not $g_bSaveSearchHistory Then
+        GUICtrlSetState($lbl_SearchOrder, BitOR($GUI_HIDE, $GUI_DISABLE))
+        GUICtrlSetState($cbo_SearchOrder, BitOR($GUI_HIDE, $GUI_DISABLE))
+    EndIf
+
+    GUICtrlCreateLabel(_T("Play button action:"), 30, 432, 110, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $cbo_PlayAction = GUICtrlCreateCombo("", 140, 428, 270, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select the action of the Play button in the download complete dialog"))
     GUICtrlSetData(-1, _TL("Play with the computer's default player|Play with the application's default player"), _T("Play with the computer's default player"))
     _GUICtrlComboBox_SetCurSel($cbo_PlayAction, $g_iPlayAction)
 
-    GUICtrlCreateLabel(_T("Equalizer:"), 30, 400, 110, 20)
+    GUICtrlCreateLabel(_T("Equalizer:"), 30, 458, 110, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $cbo_Equalizer = GUICtrlCreateCombo("", 140, 395, 270, 20, $CBS_DROPDOWNLIST)
+    Local $cbo_Equalizer = GUICtrlCreateCombo("", 140, 454, 270, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select an equalizer preset. Choose Off to turn the equalizer off."))
     GUICtrlSetData(-1, _TL("Off|" & _EQ_PresetNames() & "|Custom"))
     _GUICtrlComboBox_SetCurSel($cbo_Equalizer, ($g_iEqPreset = -2) ? 19 : $g_iEqPreset + 1)
 
-    Local $chk_NormalizeVolume = GUICtrlCreateCheckbox(_T("Normalize volume (keeps the loudness even between tracks)"), 30, 425, 380, 20)
+    Local $chk_NormalizeVolume = GUICtrlCreateCheckbox(_T("Normalize volume (keeps the loudness even between tracks)"), 30, 480, 380, 20)
     If $g_bNormalizeVolume Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    GUICtrlCreateLabel(_T("Audio channels:"), 30, 457, 110, 20)
+    Local $chk_RememberVolume = GUICtrlCreateCheckbox(_T("Remember the volume level"), 30, 506, 380, 20)
+    If $g_bRememberVolume Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $cbo_StereoMode = GUICtrlCreateCombo("", 140, 452, 270, 20, $CBS_DROPDOWNLIST)
+
+    GUICtrlCreateLabel(_T("Audio channels:"), 30, 536, 110, 20)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $cbo_StereoMode = GUICtrlCreateCombo("", 140, 532, 270, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Select how the left and right audio channels are played."))
     GUICtrlSetData(-1, _TL("Stereo (Normal)|Reverse stereo (Swap left and right channels)|Left ear only (Left channel to the left speaker, right speaker silent)|Right ear only (Right channel to the right speaker, left speaker silent)|Mono"))
     _GUICtrlComboBox_SetCurSel($cbo_StereoMode, $g_iStereoMode)
 
-    Local $chk_AutoPan = GUICtrlCreateCheckbox(_T("Auto pan audio (Ctrl+Left / Ctrl+Right are disabled)"), 30, 485, 380, 20)
+    Local $chk_AutoPan = GUICtrlCreateCheckbox(_T("Auto pan audio (Ctrl+Left / Ctrl+Right are disabled)"), 30, 558, 380, 20)
     If $g_bAutoPan Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
-    Local $lbl_AutoPanPeriod = GUICtrlCreateLabel(_T("Auto pan cycle time (seconds, 1 - 60):"), 30, 517, 250, 20)
+    Local $lbl_AutoPanPeriod = GUICtrlCreateLabel(_T("Auto pan cycle time (seconds, 1 - 60):"), 30, 588, 250, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $inp_AutoPanPeriod = GUICtrlCreateInput(String($g_iAutoPanPeriod), 290, 512, 50, 20, 0x2000)
+    Local $inp_AutoPanPeriod = GUICtrlCreateInput(String($g_iAutoPanPeriod), 290, 584, 50, 20, 0x2000)
     If Not $g_bAutoPan Then
         GUICtrlSetState($lbl_AutoPanPeriod, BitOR($GUI_HIDE, $GUI_DISABLE))
         GUICtrlSetState($inp_AutoPanPeriod, BitOR($GUI_HIDE, $GUI_DISABLE))
     EndIf
 
-    GUICtrlCreateLabel(_T("Voice enhancement:"), 30, 552, 140, 20)
+    GUICtrlCreateLabel(_T("Voice enhancement:"), 30, 614, 140, 20)
     GUICtrlSetColor(-1, 0xFFFFFF)
-    Local $cbo_Voice = GUICtrlCreateCombo("", 180, 548, 230, 20, $CBS_DROPDOWNLIST)
+    Local $cbo_Voice = GUICtrlCreateCombo("", 180, 610, 230, 20, $CBS_DROPDOWNLIST)
     GUICtrlSetTip(-1, _T("Makes speech clearer and evens out loud and quiet voices. Good for podcasts and lectures."))
     GUICtrlSetData(-1, _TL("Off|Light|Strong"))
     _GUICtrlComboBox_SetCurSel($cbo_Voice, $g_iVoiceMode)
 
-    Local $chk_AnnounceChapters = GUICtrlCreateCheckbox(_T("Announce the chapter title when a new chapter starts"), 30, 580, 380, 20)
+    Local $chk_AnnounceChapters = GUICtrlCreateCheckbox(_T("Announce the chapter title when a new chapter starts"), 30, 636, 380, 20)
     If $g_bAnnounceChapters Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+
+    Local $chk_FullScreen = GUICtrlCreateCheckbox(_T("Play video in full screen"), 30, 660, 380, 20)
+    If $g_bCinemaMode Then GUICtrlSetState(-1, $GUI_CHECKED)
     GUICtrlSetColor(-1, 0xFFFFFF)
 
     $aTabItems[2] = GUICtrlCreateTabItem(_T("Download"))
@@ -9014,6 +9897,10 @@ Func _ShowSettings()
         GUICtrlSetState($cbo_TypingSoundSet, BitOR($GUI_HIDE, $GUI_DISABLE))
     EndIf
 
+    Local $chk_ListNumbers = GUICtrlCreateCheckbox(_T("Add numbers before items in lists"), 30, 175, 380, 20)
+    If $g_bListNumbers Then GUICtrlSetState(-1, $GUI_CHECKED)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+
     $aTabItems[5] = GUICtrlCreateTabItem(_T("Data"))
     GUICtrlCreateLabel(_T("Configuration Backup & Restore"), 20, 50, 410, 20)
     GUICtrlSetFont(-1, 10, 800)
@@ -9041,8 +9928,8 @@ Func _ShowSettings()
 
     GUICtrlCreateTabItem("")
 
-    Local $btn_Save = GUICtrlCreateButton(_T("Ok"), 120, 652, 100, 35)
-    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 230, 652, 100, 35)
+    Local $btn_Save = GUICtrlCreateButton(_T("Ok"), 195, 702, 100, 35)
+    Local $btn_Cancel = GUICtrlCreateButton(_T("Cancel"), 305, 702, 100, 35)
 
     _Settings_AddHelp($g_hSettingsTab, "Use the Left and Right Arrow keys, or Ctrl+Tab and Ctrl+Shift+Tab, to switch between the settings tabs. Press Tab to move to the controls of the selected tab.")
     _Settings_AddHelp($cbo_Language, "Chooses the language of the application. A different choice takes effect after the application restarts.")
@@ -9057,12 +9944,17 @@ Func _ShowSettings()
     _Settings_AddHelp($cbo_OutputDevice, "Chooses the audio device used by the Player and the Radio. The new device is used as soon as you press OK.")
     _Settings_AddHelp($chk_SkipSilence, "Skips over silent gaps in a track while it plays. Recommended only for music.")
     _Settings_AddHelp($cbo_AnnouncementMode, "Chooses what is announced when you seek: nothing, the position as a percentage, or the position as a time.")
-    _Settings_AddHelp($cbo_AfterAction, "Chooses what happens when a video finishes: close the player, replay the video, or do nothing.")
+    _Settings_AddHelp($cbo_AfterAction, "Chooses what happens when a video finishes: close the player, replay the video, do nothing, or play the next video. Auto play next track and Repeat take priority over this choice.")
+    _Settings_AddHelp($chk_AutoPlay, "When selected, the next track plays by itself when the current one finishes. You can also press N in the player to turn this on or off.")
+    _Settings_AddHelp($chk_Repeat, "When selected, the current track plays again each time it finishes. You can also press R in the player of an online video to turn this on or off.")
     _Settings_AddHelp($inp_FFStep, "The number of seconds the player jumps forward when you fast forward.")
     _Settings_AddHelp($inp_RWStep, "The number of seconds the player jumps back when you rewind.")
     _Settings_AddHelp($chk_ContinueWatching, "Resumes a video from the point where you stopped watching it last time.")
     _Settings_AddHelp($chk_SaveHistory, "Keeps a list of the videos you have watched in Watch History. Clear this option to stop recording it.")
+    _Settings_AddHelp($cbo_HistoryOrder, "Chooses where the most recently watched video appears in Watch History: at the top of the list or at the bottom.")
+    _Settings_AddHelp($chk_ListNumbers, "When selected, list items start with a number (1., 2., 3.). When cleared, you can jump to an item by typing its first letter.")
     _Settings_AddHelp($chk_SaveSearchHistory, "Keeps the searches you make so you can find them again. Clear this option to stop saving them.")
+    _Settings_AddHelp($cbo_SearchOrder, "Chooses where your most recent search appears in Search History: at the top of the list or at the bottom.")
     _Settings_AddHelp($cbo_PlayAction, "Chooses what the Play button in the download complete dialog does: open the file with the default player of the computer, or with the player of this application.")
     _Settings_AddHelp($cbo_Equalizer, "Chooses an equalizer preset that shapes the sound, for example Rock or Classical. Choose Off to turn the equalizer off. The change is applied immediately.")
     _Settings_AddHelp($cbo_StereoMode, "Chooses how the left and right audio channels are played: normal stereo, swapped channels, only the left ear, only the right ear, or mono (both channels mixed together). The change is applied to the music immediately.")
@@ -9070,6 +9962,8 @@ Func _ShowSettings()
     _Settings_AddHelp($inp_AutoPanPeriod, "The number of seconds the sound takes to travel from the left ear to the right ear and back. A smaller number pans faster. Allowed values are 1 to 60.")
     _Settings_AddHelp($cbo_Voice, "Makes speech clearer: a compressor evens out loud and quiet voices and an equalizer lifts the speech range. Light is gentle, Strong is more effective for quiet or unclear recordings. The equalizer part is used only when the equalizer above is Off. You can also press Ctrl+Shift+V in the player to switch between Off, Light and Strong.")
     _Settings_AddHelp($chk_AnnounceChapters, "When a video, podcast episode or audio file has chapters, the screen reader announces the title of each new chapter as it begins. Page Up and Page Down move between chapters and H lists them.")
+    _Settings_AddHelp($chk_FullScreen, "When selected, videos open in full screen. The full screen shortcut in the player turns this option on or off too. Audio-only playback is not affected.")
+    _Settings_AddHelp($chk_RememberVolume, "When selected, the application keeps the volume you set and uses it again the next time it starts. When cleared, pressing OK sets the volume back to 100 percent, and it starts at 100 percent each time.")
     _Settings_AddHelp($chk_NormalizeVolume, "Evens out the loudness so that quiet and loud tracks sound alike. It takes effect from the next track you play.")
     _Settings_AddHelp($inp_DownloadPath, "Shows the folder where downloaded files are saved. This box is read-only. Use the Change Path button to choose another folder.")
     _Settings_AddHelp($btn_ChangePath, "Opens a window where you choose another folder for downloads.")
@@ -9096,6 +9990,15 @@ Func _ShowSettings()
     _Settings_AddHelp($btn_HKResetAll, "Sets every shortcut of the main window and the player back to the original keys.")
     _Settings_AddHelp($btn_Backup, "Saves a backup copy of your configuration to a location you choose.")
     _Settings_AddHelp($btn_Restore, "Restores your configuration from a backup file you choose.")
+    _Settings_AddHelp($chk_SB, "Skips marked parts of YouTube videos automatically, using the free public SponsorBlock database. When this is selected, the list of parts to skip appears below.")
+    _Settings_AddHelp($chk_SBSponsor, "Skips paid promotions and advertisements spoken inside the video.")
+    _Settings_AddHelp($chk_SBIntro, "Skips long intros and opening animations.")
+    _Settings_AddHelp($chk_SBOutro, "Skips end cards and credits.")
+    _Settings_AddHelp($chk_SBSelfPromo, "Skips the creator promoting their own merchandise or other channels.")
+    _Settings_AddHelp($chk_SBInteraction, "Skips reminders to like, comment or subscribe.")
+    _Settings_AddHelp($chk_SBAlways, "When selected, the parts above are also skipped after you seek or press Home. Rewinding into one goes to just before it. When cleared, each part is skipped only once per playback.")
+    _Settings_AddHelp($inp_SBCredit, "Shows where the list of parts to skip comes from and under which license. This box is read-only.")
+    _Settings_AddHelp($btn_SBSite, "Opens the SponsorBlock website in your web browser.")
     _Settings_AddHelp($btn_Save, "Saves all your changes and closes Settings.")
     _Settings_AddHelp($btn_Cancel, "Closes Settings and discards your changes.")
 
@@ -9106,9 +10009,16 @@ Func _ShowSettings()
     _Settings_ToggleHotKeys(True)
 
     While 1
-        _SyncEnterAccel($g_hSettingsGui, $aAccelSettings, $lst_HK, $bEnterAccSet)
         _Settings_SyncTypingSet($chk_TypingSound, $lbl_TypingSoundSet, $cbo_TypingSoundSet)
+        _Settings_SyncHistoryOrder($chk_SaveHistory, $lbl_HistoryOrder, $cbo_HistoryOrder)
+        _Settings_SyncHistoryOrder($chk_SaveSearchHistory, $lbl_SearchOrder, $cbo_SearchOrder)
+        _Settings_SyncSB($chk_SB, $aSBSub)
         Local $nMsg = _GuiMsg($g_hSettingsGui)
+        If $nMsg = $hDummyEnterSet Then
+            Local $aBtnSet[14] = [$btn_SBSite, $btn_Save, $btn_Cancel, $btn_ChangePath, $btn_ResetPath, $btn_RecChange, $btn_RecReset, $btn_RecOpen, _
+                    $btn_Backup, $btn_Restore, $btn_HKChange, $btn_HKReset, $btn_HKRemove, $btn_HKResetAll]
+            $nMsg = _Settings_EnterTarget($g_hSettingsGui, $aBtnSet, $lst_HK, $btn_HKChange, $btn_Save)
+        EndIf
         Switch $nMsg
             Case $GUI_EVENT_CLOSE, $btn_Cancel
                 _Settings_ToggleHotKeys(False)
@@ -9133,7 +10043,7 @@ Func _ShowSettings()
             Case $cbo_HKScope
                 _HK_FillList($lst_HK, _GUICtrlComboBox_GetCurSel($cbo_HKScope))
 
-            Case $btn_HKChange, $hDummyEnterSet
+            Case $btn_HKChange
                 Local $iHKPos = _GUICtrlListBox_GetCurSel($lst_HK)
                 If $iHKPos >= 0 Then
                     Local $iHKReg = $g_aHKListIdx[$iHKPos]
@@ -9166,12 +10076,15 @@ Func _ShowSettings()
                     _HK_FillList($lst_HK, _GUICtrlComboBox_GetCurSel($cbo_HKScope))
                 EndIf
 
+            Case $btn_SBSite
+                ShellExecute("https://sponsor.ajay.app/")
+
             Case $btn_Backup
                 Local $sSavePath = FileSaveDialog(_T("Select backup location"), @DesktopDir, "Zip Archive (*.zip)", 2, "VDH_Config_Backup.zip")
                 If Not @error Then
                     If StringRight($sSavePath, 4) <> ".zip" Then $sSavePath &= ".zip"
 
-                    Local $sPSCmd = 'powershell -Command "Compress-Archive -Path ''' & $SETTINGS_DIR & '\*''' & ' -DestinationPath ''' & $sSavePath & ''' -Force"'
+                    Local $sPSCmd = 'powershell -NoProfile -Command "Get-ChildItem -LiteralPath ''' & _PSQuote($SETTINGS_DIR) & ''' | Where-Object { $_.Name -ne ''YouTube components'' -and $_.Name -ne ''logs'' -and $_.Name -ne ''cache'' } | Compress-Archive -DestinationPath ''' & _PSQuote($sSavePath) & ''' -Force"'
                     GUISetCursor(15, 1, $g_hSettingsGui)
                     Local $iPidZip = Run($sPSCmd, "", @SW_HIDE)
                     While ProcessExists($iPidZip)
@@ -9193,7 +10106,7 @@ Func _ShowSettings()
                     _AppSoundPlay("sounds/restart.wav")
                     Local $iConfirm = MsgBox(4, _T("Confirm Restore"), _T("Restoring data will overwrite your current configuration and restart the program. Are you sure you want to proceed?"))
                     If $iConfirm = 6 Then
-                        Local $sPSCmd = 'powershell -Command "Expand-Archive -Path ''' & $sOpenPath & ''' -DestinationPath ''' & $SETTINGS_DIR & ''' -Force"'
+                        Local $sPSCmd = 'powershell -NoProfile -Command "Expand-Archive -LiteralPath ''' & _PSQuote($sOpenPath) & ''' -DestinationPath ''' & _PSQuote($SETTINGS_DIR) & ''' -Force"'
                         GUISetCursor(15, 1, $g_hSettingsGui)
                         Local $iPidUnzip = Run($sPSCmd, "", @SW_HIDE)
                         While ProcessExists($iPidUnzip)
@@ -9298,12 +10211,20 @@ Func _ShowSettings()
                     $g_iAutoPanPeriod = $iNewPeriod
                 EndIf
                 _Pan_Sync(True)
+                $g_bRememberVolume = (GUICtrlRead($chk_RememberVolume) = $GUI_CHECKED)
+                $g_bCinemaMode = (GUICtrlRead($chk_FullScreen) = $GUI_CHECKED)
                 $g_bContinueWatching = (GUICtrlRead($chk_ContinueWatching) = $GUI_CHECKED)
                 $g_bResumeLocal = (GUICtrlRead($chk_ResumeLocal) = $GUI_CHECKED)
                 $g_bSaveHistory = (GUICtrlRead($chk_SaveHistory) = $GUI_CHECKED)
+                $g_bListNumbers = (GUICtrlRead($chk_ListNumbers) = $GUI_CHECKED)
+                IniWrite($CONFIG_FILE, "Settings", "ListNumbers", $g_bListNumbers ? "true" : "false")
                 $g_bSaveSearchHistory = (GUICtrlRead($chk_SaveSearchHistory) = $GUI_CHECKED)
+                $g_iHistoryOrder = (_GUICtrlComboBox_GetCurSel($cbo_HistoryOrder) = 1) ? 1 : 0
+                $g_iSearchHistoryOrder = (_GUICtrlComboBox_GetCurSel($cbo_SearchOrder) = 1) ? 1 : 0
                 $g_iAnnouncementMode = _GUICtrlComboBox_GetCurSel($cbo_AnnouncementMode)
                 $g_iAfterVideoAction = _GUICtrlComboBox_GetCurSel($cbo_AfterAction)
+                $g_bAutoPlay = (GUICtrlRead($chk_AutoPlay) = $GUI_CHECKED)
+                $g_bRepeat = (GUICtrlRead($chk_Repeat) = $GUI_CHECKED)
                 $g_iPlayAction = _GUICtrlComboBox_GetCurSel($cbo_PlayAction)
                 If $g_iPlayAction < 0 Or $g_iPlayAction > 1 Then $g_iPlayAction = 0
 
@@ -9351,10 +10272,20 @@ Func _ShowSettings()
                 IniWrite($CONFIG_FILE, "Settings", "AnnounceChapters", $g_bAnnounceChapters ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "AutoPan", $g_bAutoPan ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "AutoPanPeriod", String($g_iAutoPanPeriod))
+                IniWrite($CONFIG_FILE, "Settings", "FullScreen", $g_bCinemaMode ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "RememberVolume", $g_bRememberVolume ? "true" : "false")
+                ; Apply at once: off means back to 100%, on keeps the current volume
+                If Not $g_bRememberVolume Then
+                    $g_iAppVolume = 100
+                    _VLC_Direct_SetVolume($g_iAppVolume)
+                EndIf
+                _Volume_Save()
                 IniWrite($CONFIG_FILE, "Settings", "ContinueWatching", $g_bContinueWatching ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "ResumeLocal", $g_bResumeLocal ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "SaveHistory", $g_bSaveHistory ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "SaveSearchHistory", $g_bSaveSearchHistory ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "HistoryOrder", String($g_iHistoryOrder))
+                IniWrite($CONFIG_FILE, "Settings", "SearchHistoryOrder", String($g_iSearchHistoryOrder))
                 IniWrite($CONFIG_FILE, "Settings", "AnnouncementMode", String($g_iAnnouncementMode))
                 IniWrite($CONFIG_FILE, "Settings", "AutoPlay", $g_bAutoPlay ? "true" : "false")
                 IniWrite($CONFIG_FILE, "Settings", "Repeat", $g_bRepeat ? "true" : "false")
@@ -9393,6 +10324,20 @@ Func _ShowSettings()
                 If $g_iRadioRecVolume < 0 Then $g_iRadioRecVolume = 0
                 If $g_iRadioRecVolume > 100 Then $g_iRadioRecVolume = 100
                 IniWrite($CONFIG_FILE, "Settings", "RadioRecVolume", String($g_iRadioRecVolume))
+                $g_bSBEnabled = (GUICtrlRead($chk_SB) = $GUI_CHECKED)
+                $g_bSBSponsor = (GUICtrlRead($chk_SBSponsor) = $GUI_CHECKED)
+                $g_bSBIntro = (GUICtrlRead($chk_SBIntro) = $GUI_CHECKED)
+                $g_bSBOutro = (GUICtrlRead($chk_SBOutro) = $GUI_CHECKED)
+                $g_bSBSelfPromo = (GUICtrlRead($chk_SBSelfPromo) = $GUI_CHECKED)
+                $g_bSBInteraction = (GUICtrlRead($chk_SBInteraction) = $GUI_CHECKED)
+                $g_bSBAlwaysSkip = (GUICtrlRead($chk_SBAlways) = $GUI_CHECKED)
+                IniWrite($CONFIG_FILE, "Settings", "SponsorBlock", $g_bSBEnabled ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "SBSponsor", $g_bSBSponsor ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "SBIntro", $g_bSBIntro ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "SBOutro", $g_bSBOutro ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "SBSelfPromo", $g_bSBSelfPromo ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "SBInteraction", $g_bSBInteraction ? "true" : "false")
+                IniWrite($CONFIG_FILE, "Settings", "SBAlwaysSkip", $g_bSBAlwaysSkip ? "true" : "false")
                 _ResolveTypingSounds()
                 _HK_CommitWork()
                 Local $sRegKey = "HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run"
@@ -9597,13 +10542,14 @@ Func _Downloader_HotKey_Prev()
 EndFunc
 
 Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
+    If Not _YT_Require() Then Return
     Local $hLoad = GUICreate(_T("Loading"), 300, 80, -1, -1, $WS_POPUP, BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW))
     GUISetBkColor(0xFFFFFF)
     GUICtrlCreateLabel(_TF("Loading playlist: {1}...", $sPlaylistTitle), 10, 25, 280, 40, $SS_CENTER)
     GUISetState(@SW_SHOW, $hLoad)
     _AppPlaySoundW(@ScriptDir & "\sounds\loading.wav", 0x0009)
 
-    Local $sParams = '--flat-playlist --print "T:%(title)s" --print "D:%(duration_string)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- "' & $sPlaylistID & '"'
+    Local $sParams = '--flat-playlist --print "T:%(title)s" --print "D:%(duration_string)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- ' & _QArg($sPlaylistID)
     Local $sFullCmd = $YT_DLP_EXE & ' ' & $sParams
     Local $iPID = Run($sFullCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
 
@@ -9658,7 +10604,7 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
 
         If $sCurrentI <> "" Then
             $iPlCount += 1
-            Local $sDisp = $iPlCount & ". " & ($sCurrentT <> "" And $sCurrentT <> "NA" ? $sCurrentT : _T("Unknown Title"))
+            Local $sDisp = _ListNum($iPlCount) & ($sCurrentT <> "" And $sCurrentT <> "NA" ? $sCurrentT : _T("Unknown Title"))
             If $sCurrentD <> "" And $sCurrentD <> "NA" Then $sDisp &= " [" & $sCurrentD & "]"
             _GUICtrlListBox_AddString($lst_pl, $sDisp)
 
@@ -9728,6 +10674,7 @@ Func _ShowPlaylistVideos($sPlaylistID, $sPlaylistTitle)
 EndFunc
 
 Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
+    If Not _YT_Require() Then Return
     Local $hLoad = GUICreate(_T("Loading"), 300, 80, -1, -1, $WS_POPUP, BitOR($WS_EX_TOPMOST, $WS_EX_TOOLWINDOW))
     GUISetBkColor(0xFFFFFF)
     GUICtrlCreateLabel(_TF("Loading all videos from: {1}...", $sChannelTitle), 10, 25, 280, 40, $SS_CENTER)
@@ -9738,7 +10685,7 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
     Local $sLimit = ""
     If $iMax > 0 Then $sLimit = ' --playlist-end ' & $iMax
 
-    Local $sParams = '--flat-playlist' & $sLimit & ' --print "T:%(title)s" --print "D:%(duration_string)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- "' & $sUrl & '"'
+    Local $sParams = '--flat-playlist' & $sLimit & ' --print "T:%(title)s" --print "D:%(duration_string)s" --print "I:%(' & (_IsWebLink($sChannelID) ? "url" : "id") & ')s" --no-warnings --encoding utf-8 -- ' & _QArg($sUrl)
     Local $sFullCmd = $YT_DLP_EXE & ' ' & $sParams
     Local $iPID = Run($sFullCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
 
@@ -9773,6 +10720,7 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
     Local $lst_ch = GUICtrlCreateList("", 10, 35, 380, 355, BitOR($LBS_NOTIFY, $WS_VSCROLL, $WS_BORDER))
     Local $bSub = _YTS_IsSubscribed($sChannelID)
     Local $btn_sub = GUICtrlCreateButton(_T($bSub ? "Un&subscribe (Ctrl+D)" : "&Subscribe (Ctrl+D)"), 10, 400, 185, 30)
+    If _IsWebLink($sChannelID) Then GUICtrlSetState($btn_sub, $GUI_DISABLE)
     Local $btn_back = GUICtrlCreateButton(_T("Close"), 205, 400, 185, 30)
 
     Local $aChIds[1], $aChTitles[1], $aChTypes[1], $aChDisp[1]
@@ -9793,7 +10741,9 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
 
         If $sCurrentI <> "" Then
             $iChCount += 1
-            Local $sDisp = $iChCount & ". " & ($sCurrentT <> "" And $sCurrentT <> "NA" ? $sCurrentT : _T("Unknown Title"))
+            Local $sUpName = ""
+            If _IsWebLink($sChannelID) And ($sCurrentT = "" Or $sCurrentT = "NA") Then $sCurrentT = _Search_TitleFromUrl($sCurrentI, $sUpName)
+            Local $sDisp = _ListNum($iChCount) & ($sCurrentT <> "" And $sCurrentT <> "NA" ? $sCurrentT : _T("Unknown Title"))
             If $sCurrentD <> "" And $sCurrentD <> "NA" Then $sDisp &= " [" & $sCurrentD & "]"
             _GUICtrlListBox_AddString($lst_ch, $sDisp)
 
@@ -9831,7 +10781,7 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
             _GUICtrlListBox_ResetContent($lst_ch)
             For $i = 1 To $iChCount
                 If $i <= $iNewCh Then
-                    _GUICtrlListBox_AddString($lst_ch, StringReplace($aChDisp[$i], $i & ". ", $i & ". " & _T("New") & ": ", 1))
+                    _GUICtrlListBox_AddString($lst_ch, $g_bListNumbers ? StringReplace($aChDisp[$i], $i & ". ", $i & ". " & _T("New") & ": ", 1) : $aChDisp[$i] & " - " & _T("New"))
                 Else
                     _GUICtrlListBox_AddString($lst_ch, $aChDisp[$i])
                 EndIf
@@ -9905,7 +10855,7 @@ Func _ShowChannelVideos($sChannelID, $sChannelTitle, $iMax = 0)
 EndFunc
 
 Func _ShowCollections()
-    Local $hColGui = GUICreate(_T("Your Collections"), 400, 530)
+    Local $hColGui = GUICreate(_T("Your Collections"), 400, 575)
     GUISetBkColor($COLOR_BLUE)
 
     GUICtrlCreateLabel(_T("Your Collections:"), 10, 10, 380, 20)
@@ -9920,6 +10870,8 @@ Func _ShowCollections()
     Local $btn_download = GUICtrlCreateButton(_T("&Download Collection"), 205, 440, 185, 35)
     Local $btn_shuffle = GUICtrlCreateButton(_T("&Play Shuffle"), 10, 485, 185, 35)
     Local $btn_close = GUICtrlCreateButton(_T("&Close"), 205, 485, 185, 35)
+    Local $btn_export = GUICtrlCreateButton(_T("E&xport Collection"), 10, 530, 185, 35)
+    Local $btn_import = GUICtrlCreateButton(_T("&Import Collection"), 205, 530, 185, 35)
 
     GUISetState(@SW_SHOW, $hColGui)
     _LoadCollectionsList($lst_col)
@@ -9948,6 +10900,10 @@ Func _ShowCollections()
                     $nMsg = $btn_shuffle
                 Case GUICtrlGetHandle($btn_close)
                     $nMsg = $btn_close
+                Case GUICtrlGetHandle($btn_export)
+                    $nMsg = $btn_export
+                Case GUICtrlGetHandle($btn_import)
+                    $nMsg = $btn_import
                 Case GUICtrlGetHandle($lst_col)
                 Case Else
                     ContinueLoop
@@ -9959,6 +10915,30 @@ Func _ShowCollections()
                 GUIDelete($hColGui)
                 GUISetState(@SW_SHOW, $mainform)
                 Return
+
+            Case $btn_export
+                Local $iSelX = _GUICtrlListBox_GetCurSel($lst_col)
+                If $iSelX = -1 Then
+                    _MsgLog(48, _T("Warning"), _T("Please select a collection from the list to export."))
+                    ContinueLoop
+                EndIf
+                Local $sExpName = StringRegExpReplace(_GUICtrlListBox_GetText($lst_col, $iSelX), " \(\d+ videos?\)$", "")
+                _List_Export($COLLECTIONS_DIR & "\" & $sExpName & ".col", $sExpName, $hColGui)
+
+            Case $btn_import
+                Local $sImport = _List_ChooseImport($hColGui)
+                If $sImport <> "" Then
+                    ; Always a new collection, so an existing one is never changed.
+                    Local $sBase = StringRegExpReplace($sImport, "^.*\\|\.[^.\\]*$", "")
+                    Local $sImpName = $sBase, $iNum = 2
+                    While FileExists($COLLECTIONS_DIR & "\" & $sImpName & ".col")
+                        $sImpName = $sBase & " (" & $iNum & ")"
+                        $iNum += 1
+                    WEnd
+                    _List_ImportDone(_List_Merge($sImport, $COLLECTIONS_DIR & "\" & $sImpName & ".col"), $hColGui)
+                    _LoadCollectionsList($lst_col, $sImpName)
+                    ControlFocus($hColGui, "", $lst_col)
+                EndIf
 
             Case $btn_create
                 Local $sName = InputBox(_T("New Collection"), _T("Enter name for the new collection:"), "", "", 300, 130, -1, -1, 0, $hColGui)
@@ -10103,7 +11083,9 @@ Func _ShowCollectionItems($sColName)
     Local $hDummyAudio = GUICtrlCreateDummy()
     Local $hDummyApps = GUICtrlCreateDummy()
     Local $hDummyEscItems = GUICtrlCreateDummy()
-    Local $aAccel[5][2] = [["{ENTER}", $hDummyEnter], ["^{ENTER}", $hDummyAudio], ["{APPSKEY}", $hDummyApps], ["+{F10}", $hDummyApps], ["{ESC}", $hDummyEscItems]]
+    Local $hDummyCopyCI = GUICtrlCreateDummy()
+    Local $hDummyCopyShortCI = GUICtrlCreateDummy()
+    Local $aAccel[7][2] = [["{ENTER}", $hDummyEnter], ["^{ENTER}", $hDummyAudio], ["{APPSKEY}", $hDummyApps], ["+{F10}", $hDummyApps], ["{ESC}", $hDummyEscItems], ["^k", $hDummyCopyCI], ["^+k", $hDummyCopyShortCI]]
     GUISetAccelerators($aAccel, $hColItemsGui)
     Local $bEnterAccCI = True
 
@@ -10143,6 +11125,10 @@ Func _ShowCollectionItems($sColName)
                 If ControlGetHandle($hColItemsGui, "", ControlGetFocus($hColItemsGui)) = GUICtrlGetHandle($lst_items) Then
                     _ShowCollectionItemContextMenu($sFile, $hColItemsGui, $lst_items, $aColIds, $aColTitles)
                 EndIf
+
+            Case $hDummyCopyCI, $hDummyCopyShortCI
+                Local $iCopyCI = _GUICtrlListBox_GetCurSel($lst_items)
+                If $iCopyCI >= 0 And $iCopyCI < UBound($aColIds) - 1 Then _CopyLinkNow($aColIds[$iCopyCI + 1], $nMsg = $hDummyCopyShortCI)
         EndSwitch
     WEnd
 EndFunc
@@ -10159,7 +11145,10 @@ Func _ShowCollectionItemContextMenu($sColFile, $hParent, $hList, ByRef $aIds, By
     _GUICtrlMenu_AddMenuItem($hMenu, _T("&Play..."), 1001)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Play as &audio..."), 1002)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("&Download..."), 1003)
-    _GUICtrlMenu_AddMenuItem($hMenu, _T("Go to &channel..."), 1004)
+    Local $hSubMenu_Chan = _GUICtrlMenu_CreatePopup()
+    _GUICtrlMenu_AddMenuItem($hSubMenu_Chan, _T("Open in &app"), 1017)
+    _GUICtrlMenu_AddMenuItem($hSubMenu_Chan, _T("Open in &browser"), 1018)
+    _GUICtrlMenu_AddMenuItem($hMenu, _T("Navigate to the &channel"), -1, $hSubMenu_Chan)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Open in &Browser..."), 1005)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("Copy Lin&k..."), 1006)
     _GUICtrlMenu_AddMenuItem($hMenu, _T("View &Lyrics..."), 1009)
@@ -10195,8 +11184,10 @@ Func _ShowCollectionItemContextMenu($sColFile, $hParent, $hList, ByRef $aIds, By
             _PlayLoop($iSel, True)
         Case 1003
             _ShowDownloadDialog($sID, $sTitle, $hParent)
-        Case 1004
-            _Action_GoChannel($iSel)
+        Case 1017
+            _Chan_OpenApp($sID, "", $hParent)
+        Case 1018
+            _Chan_OpenBrowser($sID, $hParent)
         Case 1005
             _Action_OpenBrowser($iSel)
         Case 1006
@@ -10249,7 +11240,7 @@ Func _LoadCollectionItems($sFile, $hList, ByRef $aIds, ByRef $aTitles)
             ReDim $aTitles[$iCount + 1]
             $aIds[$iCount] = $aParts[1]
             $aTitles[$iCount] = $aParts[2]
-            _GUICtrlListBox_AddString($hList, $iCount & ". " & $aParts[2])
+            _GUICtrlListBox_AddString($hList, _ListNum($iCount) & $aParts[2])
         EndIf
     WEnd
     FileClose($hFile)
@@ -10389,7 +11380,7 @@ Func _DownloadCollection($sColName)
     For $i = 1 To $iTotalItems
         _NVDA_Speak(_TF("Downloading item {1} of {2}", $i, $iTotalItems))
         GUICtrlSetData($lbl_coll_item, _TF("Downloading item {1} / {2}", $i, $iTotalItems))
-        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "%(title)s.%(ext)s" -- "' & $aLinks[$i] & '"'
+        Local $sCmd = $YT_DLP_EXE & ' --newline ' & $sFmt & ' -P "' & $sFinalDownloadPath & '" --ffmpeg-location "' & @ScriptDir & '\lib" -o "%(title)s.%(ext)s" -- ' & _QArg($aLinks[$i])
         Local $bCollDone = _RunDownloadWithProgress($sCmd, $prog_coll, $lbl_coll_status, $sFinalDownloadPath)
         If Not $bCollDone Then
             GUIDelete($hProgGui)
@@ -10827,7 +11818,7 @@ Func _Recent_Fill($idList, $sFile, $bFolders)
     Local $a = _RF_Read($sFile)
     Local $s = ""
     For $i = 0 To UBound($a) - 1
-        $s &= ($i + 1) & ". " & _Recent_Display($a[$i], $bFolders) & "|"
+        $s &= _ListNum($i + 1) & _Recent_Display($a[$i], $bFolders) & "|"
     Next
     GUICtrlSetData($idList, "")
     If $s <> "" Then GUICtrlSetData($idList, StringTrimRight($s, 1))
@@ -10964,6 +11955,29 @@ Func _EQ_SaveCustom()
     Next
     IniWrite($CONFIG_FILE, "Settings", "EqualizerCustom", $s)
     IniWrite($CONFIG_FILE, "Settings", "EqualizerPreset", String($g_iEqPreset))
+EndFunc
+
+; $iStep = 1 (next) or -1 (previous). Order: Off, the built-in presets, Custom (only if one was saved).
+Func _EQ_Cycle($iStep = 1)
+    Local $aNames = StringSplit(_EQ_PresetNames(), "|", 2)
+    Local $bCustom = IniRead($CONFIG_FILE, "Settings", "EqualizerCustom", "") <> ""
+    Local $iCount = UBound($aNames) + 1 + ($bCustom ? 1 : 0)
+    ; Position: 0 = Off, 1..n = presets, n + 1 = Custom
+    Local $iPos = ($g_iEqPreset = -2) ? UBound($aNames) + 1 : $g_iEqPreset + 1
+    $iPos = Mod($iPos + $iStep + $iCount, $iCount)
+    $g_iEqPreset = ($iPos = UBound($aNames) + 1) ? -2 : $iPos - 1
+
+    Local $sName = _T("Off")
+    If $g_iEqPreset = -2 Then
+        _EQ_LoadCustom()
+        $sName = _T("Custom")
+    ElseIf $g_iEqPreset >= 0 Then
+        $sName = _T($aNames[$g_iEqPreset])
+    EndIf
+
+    IniWrite($CONFIG_FILE, "Settings", "EqualizerPreset", String($g_iEqPreset))
+    _VLC_ApplyEqualizer()
+    _ReportStatus(_TF("Equalizer: {1}", $sName))
 EndFunc
 
 Func _EQ_LoadPreset($iPreset)
@@ -11525,6 +12539,7 @@ Func _Radio_SetVolumeUI($idSlider, $iVol)
     If $iVol < 0 Then $iVol = 0
     $g_iAppVolume = $iVol
     _VLC_Direct_SetVolume($iVol)
+    _Volume_Save()
     If $idSlider <> 0 Then GUICtrlSetData($idSlider, $iVol)
 EndFunc
 
@@ -11890,6 +12905,7 @@ Func _Radio_StationsWindow($sKind, $sCode, $sName, $bFavMode = False)
             $iLastVol = $iV
             $g_iAppVolume = $iV
             _VLC_Direct_SetVolume($iV)
+            _Volume_Save()
         EndIf
 
         If $iPlayState > 0 And TimerDiff($hPollTimer) >= 500 Then
@@ -12494,7 +13510,7 @@ Func _HK_Init()
     _HK_Reg("voice", "player", "^+v", "Voice enhancement: Off / Light / Strong")
     _HK_Reg("file_info", "player", "i", "Show file information")
     _HK_Reg("next", "player", "n", "Next file / Auto-play on or off")
-    _HK_Reg("prev", "player", "b", "Previous file")
+    _HK_Reg("bookmark_add", "player", "b", "Save a bookmark")
     _HK_Reg("first_file", "player", "^{HOME}", "First file")
     _HK_Reg("last_file", "player", "^{END}", "Last file")
     _HK_Reg("elapsed", "player", "^t", "Elapsed time")
@@ -12502,12 +13518,15 @@ Func _HK_Init()
     _HK_Reg("remaining", "player", "^r", "Remaining time")
     _HK_Reg("repeat", "player", "r", "Turn repeat on or off")
     _HK_Reg("copy_link", "player", "^k", "Copy video link")
+    _HK_Reg("copy_link_short", "player", "^+k", "Copy video short link")
     _HK_Reg("copy_link_time", "player", "^c", "Copy video link at the current time")
     _HK_Reg("sel_start", "player", "{[}", "Set selection start")
     _HK_Reg("sel_end", "player", "{]}", "Set selection end")
+    _HK_Reg("ab_loop", "player", "l", "Repeat the selection on or off")
     _HK_Reg("save_sel", "player", "^s", "Save the selection")
     _HK_Reg("open_browser", "player", "!b", "Open in browser")
-    _HK_Reg("goto_channel", "player", "!g", "Go to channel")
+    _HK_Reg("goto_channel", "player", "!g", "Open the channel in the app")
+    _HK_Reg("goto_channel_web", "player", "!+g", "Open the channel in the browser")
     _HK_Reg("description", "player", "^+d", "Video description")
     _HK_Reg("comments", "player", "^+c", "Video comments")
     _HK_Reg("transcript", "player", "^!t", "Video transcript")
@@ -12515,8 +13534,11 @@ Func _HK_Init()
     _HK_Reg("queue_open", "player", "^+q", "Open the play queue")
     _HK_Reg("options_menu", "player", "!o", "Open the Options menu")
     _HK_Reg("force_next", "player", "+n", "Next video")
-    _HK_Reg("force_prev", "player", "+b", "Previous video")
-    _HK_Reg("cinema", "player", "^+e", "Cinema mode")
+    _HK_Reg("force_prev", "player", "+b", "Previous video or file")
+    _HK_Reg("cinema", "player", "^+f", "Full screen")
+    _HK_Reg("eq_cycle", "player", "^+e", "Next equalizer preset")
+    _HK_Reg("eq_prev", "player", "^!e", "Previous equalizer preset")
+    _HK_Reg("voice_prev", "player", "^!v", "Voice enhancement, previous level")
     _HK_Reg("close_player", "player", "{ESC}", "Close the player")
     _HK_Reg("exit_app", "player", "^w", "Exit the application")
     _HK_Reg("main_download", "main", "!d", "", "Download from link (Alt+D)")
@@ -12533,6 +13555,7 @@ Func _HK_Init()
     _HK_Reg("main_yt_subs", "main", "!y", "", "YouTube Subscriptions (Alt+Y)")
     _HK_Reg("main_queue", "main", "!q", "", "Play Queue (Alt+Q)")
     _HK_Reg("main_dq", "main", "!z", "", "Download Queue (Alt+Z)")
+    _HK_Reg("main_bookmarks", "main", "!m", "", "Saved Bookmarks (Alt+M)")
     _HK_Reg("main_fav", "main", "!f", "", "Favorites (Alt+F)")
     _HK_Reg("main_history", "main", "!w", "", "Watch History (Alt+W)")
     _HK_Reg("main_settings", "main", "^+s", "", "Settings... (Ctrl+Shift+S)")
@@ -12569,9 +13592,12 @@ Func _HK_SetPlayerHandles()
     _HK_SetHandle("chapter_prev", $hDummyChapPrev)
     _HK_SetHandle("chapters", $hDummyChapList)
     _HK_SetHandle("voice", $hDummyVoice)
+    _HK_SetHandle("eq_cycle", $hDummyEqCycle)
+    _HK_SetHandle("eq_prev", $hDummyEqPrev)
+    _HK_SetHandle("voice_prev", $hDummyVoicePrev)
     _HK_SetHandle("file_info", $hDummyI)
     _HK_SetHandle("next", $hDummyN)
-    _HK_SetHandle("prev", $hDummyB)
+    _HK_SetHandle("bookmark_add", $hDummyB)
     _HK_SetHandle("first_file", $hDummyCtrlHome)
     _HK_SetHandle("last_file", $hDummyCtrlEnd)
     _HK_SetHandle("elapsed", $hDummyCtrlT)
@@ -12579,12 +13605,15 @@ Func _HK_SetPlayerHandles()
     _HK_SetHandle("remaining", $hDummyRemaining)
     _HK_SetHandle("repeat", $hDummyR)
     _HK_SetHandle("copy_link", $hDummyCtrlK)
+    _HK_SetHandle("copy_link_short", $hDummyCtrlShiftK)
     _HK_SetHandle("copy_link_time", $hDummyCtrlC)
     _HK_SetHandle("sel_start", $hDummyBracketLeft)
     _HK_SetHandle("sel_end", $hDummyBracketRight)
+    _HK_SetHandle("ab_loop", $hDummyL)
     _HK_SetHandle("save_sel", $hDummyCtrlS)
     _HK_SetHandle("open_browser", $hDummyAltB)
     _HK_SetHandle("goto_channel", $hDummyAltG)
+    _HK_SetHandle("goto_channel_web", $hDummyAltShiftG)
     _HK_SetHandle("description", $hDummyCtrlShiftD)
     _HK_SetHandle("comments", $hDummyCtrlShiftC)
     _HK_SetHandle("transcript", $hDummyCtrlAltT)
@@ -12659,6 +13688,15 @@ Func _VideoLink($sID)
     Return "https://www.youtube.com/watch?v=" & $sID
 EndFunc
 
+; Search results, favorites and history can also hold playlists and channels. Return their
+; own address, or "" for a video. Favorites only store the ID, so go by its shape (video IDs are 11 characters).
+Func _ListPageLink($sID)
+    If StringLeft($sID, 1) = "@" Then Return "https://www.youtube.com/" & $sID
+    If StringRegExp($sID, "^UC[A-Za-z0-9_-]{22}$") Then Return "https://www.youtube.com/channel/" & $sID
+    If StringRegExp($sID, "^(PL|OLAK5uy_|UU|FL|RD)[A-Za-z0-9_-]{10,}$") Then Return "https://www.youtube.com/playlist?list=" & $sID
+    Return ""
+EndFunc
+
 Func _VideoShortLink($sID)
     If _IsWebLink($sID) Then Return $sID
     Return "https://youtu.be/" & $sID
@@ -12692,7 +13730,7 @@ EndFunc
 Func _Chap_StartOnline($sID)
     _Chap_Reset()
     If $sID = "" Then Return
-    Local $sCmd = @ComSpec & ' /c "' & $YT_DLP_EXE & ' --skip-download --no-playlist --no-warnings --socket-timeout 10 --print "%(chapters)j" -- "' & $sID & '""'
+    Local $sCmd = $YT_DLP_EXE & ' --skip-download --no-playlist --no-warnings --socket-timeout 10 --print "%(chapters)j" -- ' & _QArg($sID)
     $g_iChapPid = Run($sCmd, @ScriptDir, @SW_HIDE, $STDOUT_CHILD)
     If $g_iChapPid = 0 Then Return
     $g_iChapMode = 1
@@ -12871,7 +13909,7 @@ Func _ShowChaptersDialog($hParent = 0)
     Local $btnClose = GUICtrlCreateButton(_T("&Close"), 230, 300, 110, 32)
     Local $s = "", $i
     For $i = 0 To $g_iChapCount - 1
-        $s &= ($i + 1) & ". " & _FormatTime($g_aChapT[$i]) & "  " & StringReplace($g_aChapN[$i], "|", "/") & "|"
+        $s &= _ListNum($i + 1) & _FormatTime($g_aChapT[$i]) & "  " & StringReplace($g_aChapN[$i], "|", "/") & "|"
     Next
     GUICtrlSetData($lst, StringTrimRight($s, 1))
     Local $iCur = _Chap_IndexAt(_VLC_Direct_GetSeekBase() / 1000)
@@ -12938,9 +13976,8 @@ Func _Voice_FillEq($pEq)
     Next
 EndFunc
 
-Func _Voice_Cycle()
-    $g_iVoiceMode += 1
-    If $g_iVoiceMode > 2 Then $g_iVoiceMode = 0
+Func _Voice_Cycle($iStep = 1)
+    $g_iVoiceMode = Mod($g_iVoiceMode + $iStep + 3, 3)
     IniWrite($CONFIG_FILE, "Settings", "VoiceEnhance", String($g_iVoiceMode))
     _VLC_ApplyEqualizer()
 EndFunc
@@ -13309,7 +14346,7 @@ Func _Pod_PlayList(ByRef $aEp, $iStart, $iCount)
         _AppSoundPlay(@ScriptDir & "\sounds\ok.wav")
         $sAct = _PlayInternal($aEp[$i][1], $aEp[$i][0], True, 0, True, "pod:" & $sKey, False, True)
         If $g_bTrackEnded Then _Pod_MarkPlayed($sKey, True)
-        If $sAct = "NEXT" Or ($sAct = "FINISHED" And $g_bAutoPlay) Then
+        If $sAct = "NEXT" Or ($sAct = "FINISHED" And ($g_bAutoPlay Or $g_iAfterVideoAction = 3)) Then
             $i += 1
         ElseIf $sAct = "BACK" Then
             $i -= 1
@@ -13826,6 +14863,201 @@ Func _Settings_SyncTypingSet($idChk, $idLbl, $idCbo)
     EndIf
 EndFunc
 
+; Shows an order list only while its "Save ... history" box is checked (Player tab)
+Func _Settings_SyncHistoryOrder($idChk, $idLbl, $idCbo)
+    If _GUICtrlTab_GetCurSel(GUICtrlGetHandle($g_hSettingsTab)) <> 1 Then Return
+    Local $bWant = (GUICtrlRead($idChk) = $GUI_CHECKED)
+    Local $aVis = DllCall("user32.dll", "bool", "IsWindowVisible", "hwnd", GUICtrlGetHandle($idCbo))
+    Local $bVis = (Not @error And IsArray($aVis) And $aVis[0] <> 0)
+    If $bWant And Not $bVis Then
+        GUICtrlSetState($idLbl, BitOR($GUI_SHOW, $GUI_ENABLE))
+        GUICtrlSetState($idCbo, BitOR($GUI_SHOW, $GUI_ENABLE))
+    ElseIf (Not $bWant) And $bVis Then
+        GUICtrlSetState($idLbl, BitOR($GUI_HIDE, $GUI_DISABLE))
+        GUICtrlSetState($idCbo, BitOR($GUI_HIDE, $GUI_DISABLE))
+    EndIf
+EndFunc
+
+; ---------------- SponsorBlock ----------------
+; Uses the free public server at sponsor.ajay.app (no key, no own server).
+; The list is downloaded in the background, so playback never waits for it.
+Func _SB_Reset()
+    If $g_hSBInet <> 0 Then InetClose($g_hSBInet)
+    $g_hSBInet = 0
+    If $g_sSBFile <> "" Then FileDelete($g_sSBFile)
+    $g_sSBFile = ""
+    $g_iSBCount = 0
+EndFunc
+
+Func _SB_Categories()
+    Local $s = ""
+    If $g_bSBSponsor Then $s &= ',"sponsor"'
+    If $g_bSBIntro Then $s &= ',"intro"'
+    If $g_bSBOutro Then $s &= ',"outro"'
+    If $g_bSBSelfPromo Then $s &= ',"selfpromo"'
+    If $g_bSBInteraction Then $s &= ',"interaction"'
+    Return StringTrimLeft($s, 1)
+EndFunc
+
+Func _SB_Start($sID)
+    _SB_Reset()
+    ; Only YouTube video IDs (11 characters). SoundCloud and direct links are ignored.
+    If Not $g_bSBEnabled Or Not StringRegExp($sID, "^[A-Za-z0-9_-]{11}$") Then Return
+    Local $sCats = _SB_Categories()
+    If $sCats = "" Then Return
+    Local $sUrl = "https://sponsor.ajay.app/api/skipSegments?videoID=" & $sID & "&categories=" & _URLEncode("[" & $sCats & "]")
+    $g_sSBFile = @TempDir & "\vdh_sb_" & @AutoItPID & "_" & Random(1000, 9999, 1) & ".json"
+    $g_hSBInet = InetGet($sUrl, $g_sSBFile, 1, 1)
+    $g_hSBTimer = TimerInit()
+EndFunc
+
+Func _SB_Poll()
+    If $g_hSBInet = 0 Then Return
+    If Not InetGetInfo($g_hSBInet, 2) Then
+        If TimerDiff($g_hSBTimer) > 15000 Then _SB_Reset()
+        Return
+    EndIf
+    ; A video with no segments answers 404, which counts as not successful.
+    Local $bOk = InetGetInfo($g_hSBInet, 3)
+    InetClose($g_hSBInet)
+    $g_hSBInet = 0
+    If $bOk Then _SB_Parse(FileRead($g_sSBFile))
+    FileDelete($g_sSBFile)
+    $g_sSBFile = ""
+EndFunc
+
+; Columns: start (ms), end (ms), category, already skipped
+Func _SB_Parse($sJson)
+    Local $aObj = StringRegExp($sJson, "\{[^{}]*\}", 3)
+    If @error Then Return
+    ReDim $g_aSB[UBound($aObj)][4]
+    Local $n = 0
+    For $i = 0 To UBound($aObj) - 1
+        Local $aSeg = StringRegExp($aObj[$i], '"segment"\s*:\s*\[\s*([0-9.eE+-]+)\s*,\s*([0-9.eE+-]+)\s*\]', 1)
+        If @error Then ContinueLoop
+        Local $aCat = StringRegExp($aObj[$i], '"category"\s*:\s*"([a-z_]+)"', 1)
+        If @error Then ContinueLoop
+        $g_aSB[$n][0] = Int(Number($aSeg[0]) * 1000)
+        $g_aSB[$n][1] = Int(Number($aSeg[1]) * 1000)
+        $g_aSB[$n][2] = $aCat[0]
+        $g_aSB[$n][3] = False
+        $n += 1
+    Next
+    $g_iSBCount = $n
+EndFunc
+
+Func _SB_Name($sCategory)
+    Switch $sCategory
+        Case "sponsor"
+            Return _T("sponsor segment")
+        Case "intro"
+            Return _T("intro")
+        Case "outro"
+            Return _T("outro")
+        Case "selfpromo"
+            Return _T("self-promotion")
+        Case "interaction"
+            Return _T("interaction reminder")
+    EndSwitch
+    Return $sCategory
+EndFunc
+
+; Repeat the part between the [ and ] points until turned off.
+Func _ABLoop_Toggle()
+    If $g_bABLoop Then
+        $g_bABLoop = False
+        _ReportStatus(_T("Selection repeat OFF"))
+        Return
+    EndIf
+    If $g_fSelectionStart = -1 Or $g_fSelectionEnd = -1 Then
+        _ReportStatus(_T("Please set both start and end selection points."))
+        Return
+    EndIf
+    If $g_fSelectionEnd < $g_fSelectionStart Then
+        Local $fSwap = $g_fSelectionStart
+        $g_fSelectionStart = $g_fSelectionEnd
+        $g_fSelectionEnd = $fSwap
+    EndIf
+    If $g_fSelectionEnd - $g_fSelectionStart < 1 Then
+        _ReportStatus(_T("The selection is too short to repeat."))
+        Return
+    EndIf
+    $g_bABLoop = True
+    _VLC_Direct_SetTime($g_fSelectionStart * 1000)
+    _ReportStatus(_T("Selection repeat ON"))
+EndFunc
+
+Func _ABLoop_Tick()
+    If Not $g_bABLoop Or $g_bSeekPending Or $g_iSeekVK <> 0 Then Return
+    If _VLC_Direct_GetState() <> 3 Then Return
+    Local $iStart = Int($g_fSelectionStart * 1000), $iEnd = Int($g_fSelectionEnd * 1000)
+    Local $iLen = _VLC_Direct_GetLength()
+    ; Jump back just before the track ends, otherwise it would finish instead of repeating.
+    If $iLen > 0 And $iEnd > $iLen - 500 Then $iEnd = $iLen - 500
+    If $iEnd > $iStart And _VLC_Direct_GetSeekBase() >= $iEnd Then _VLC_Direct_SetTime($iStart)
+EndFunc
+
+; Returns where a seek to $iMS should really go, so that it never lands inside a marked segment.
+; Seeking forward goes to the end of the segment, seeking back goes to just before it
+; (to its end when the segment starts the video).
+Func _SB_SeekTarget($iMS, $bBack)
+    ; A repeated selection was chosen by the user, so it is played exactly as marked.
+    If $g_bABLoop Or Not $g_bSBAlwaysSkip Or $g_iSBCount < 1 Then Return $iMS
+    Local $iLen = _VLC_Direct_GetLength()
+    ; Repeat, because the new position may fall inside a neighbouring segment.
+    For $iPass = 0 To $g_iSBCount
+        Local $bMoved = False
+        For $i = 0 To $g_iSBCount - 1
+            If $iMS < $g_aSB[$i][0] Or $iMS >= $g_aSB[$i][1] - 500 Then ContinueLoop
+            If $bBack And $g_aSB[$i][0] > 1500 Then
+                $iMS = $g_aSB[$i][0] - 3000
+                If $iMS < 0 Then $iMS = 0
+            Else
+                $bBack = False
+                $iMS = $g_aSB[$i][1]
+                If $iLen > 0 And $iMS > $iLen - 500 Then $iMS = $iLen - 500
+            EndIf
+            $bMoved = True
+        Next
+        If Not $bMoved Then ExitLoop
+    Next
+    Return $iMS
+EndFunc
+
+; By default a segment is skipped again every time playback enters it (seeking, Home, ...).
+; With that option off, each segment is skipped only once, so rewinding lets you listen to it.
+Func _SB_Tick()
+    _SB_Poll()
+    If $g_bABLoop Or $g_iSBCount < 1 Or $g_bSeekPending Or $g_iSeekVK <> 0 Then Return
+    If _VLC_Direct_GetState() <> 3 Then Return
+    Local $iNow = _VLC_Direct_GetSeekBase()
+    For $i = 0 To $g_iSBCount - 1
+        Local $bInside = ($iNow >= $g_aSB[$i][0] And $iNow < $g_aSB[$i][1] - 500)
+        ; Once playback has left a segment, it may be skipped again.
+        If $g_bSBAlwaysSkip And Not $bInside Then $g_aSB[$i][3] = False
+        If Not $bInside Or $g_aSB[$i][3] Then ContinueLoop
+        $g_aSB[$i][3] = True
+        Local $iTarget = $g_aSB[$i][1]
+        Local $iLen = _VLC_Direct_GetLength()
+        ; Stop just short of the end, so the video finishes normally.
+        If $iLen > 0 And $iTarget > $iLen - 500 Then $iTarget = $iLen - 500
+        _VLC_Direct_SetTime($iTarget)
+        _ReportStatus(_TF("Skipped {1}", _SB_Name($g_aSB[$i][2])))
+        ExitLoop
+    Next
+EndFunc
+
+Func _Settings_SyncSB($idChk, ByRef $aIds)
+    If _GUICtrlTab_GetCurSel(GUICtrlGetHandle($g_hSettingsTab)) <> 0 Then Return
+    Local $bWant = (GUICtrlRead($idChk) = $GUI_CHECKED)
+    Local $aVis = DllCall("user32.dll", "bool", "IsWindowVisible", "hwnd", GUICtrlGetHandle($aIds[0]))
+    Local $bVis = (Not @error And IsArray($aVis) And $aVis[0] <> 0)
+    If $bWant = $bVis Then Return
+    For $i = 0 To UBound($aIds) - 1
+        GUICtrlSetState($aIds[$i], $bWant ? BitOR($GUI_SHOW, $GUI_ENABLE) : BitOR($GUI_HIDE, $GUI_DISABLE))
+    Next
+EndFunc
+
 Func _Sub_GetNew($sType, $sId)
     If Not IsObj($g_oSubNew) Then Return 0
     Local $k = $sType & ":" & StringLower($sId)
@@ -13870,6 +15102,7 @@ Func _Sub_NotifiedSet($sKey, $sVal)
 EndFunc
 
 Func _YTS_ChannelUrl($sChan)
+    If _IsWebLink($sChan) Then Return $sChan
     If StringLeft($sChan, 1) = "@" Then Return "https://www.youtube.com/" & $sChan & "/videos"
     Return "https://www.youtube.com/channel/" & $sChan & "/videos"
 EndFunc
@@ -14000,7 +15233,7 @@ Func _YTS_Parse($sOut, ByRef $aIds, ByRef $aTitles)
 EndFunc
 
 Func _YTS_CmdFetch($sChan, $iMax)
-    Return $YT_DLP_EXE & ' --flat-playlist --playlist-end ' & $iMax & ' --print "T:%(title)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- "' & _YTS_ChannelUrl($sChan) & '"'
+    Return $YT_DLP_EXE & ' --flat-playlist --playlist-end ' & $iMax & ' --print "T:%(title)s" --print "I:%(id)s" --no-warnings --encoding utf-8 -- ' & _QArg(_YTS_ChannelUrl($sChan))
 EndFunc
 
 Func _YTS_Fetch($sChan, $iMax, ByRef $aIds, ByRef $aTitles)
@@ -14038,7 +15271,7 @@ Func _YTS_ResolveChannel($sVideoID, ByRef $sChan, ByRef $sName, $hParent = 0)
     GUISetBkColor(0xFFFFFF, $hLoad)
     GUISetState(@SW_SHOW, $hLoad)
     _Snd_LoadStart()
-    Local $iPid = Run($YT_DLP_EXE & ' --print "%(channel_id)s" --print "%(channel,uploader)s" --no-playlist --no-warnings --encoding utf-8 -- "' & _VideoLink($sVideoID) & '"', @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
+    Local $iPid = Run($YT_DLP_EXE & ' --print "%(channel_id)s" --print "%(channel,uploader)s" --no-playlist --no-warnings --encoding utf-8 -- ' & _QArg(_VideoLink($sVideoID)), @ScriptDir, @SW_HIDE, $STDOUT_CHILD + $STDERR_CHILD)
     Local $bData = Binary(""), $hT = TimerInit()
     If $iPid <> 0 Then
         While ProcessExists($iPid)
@@ -14156,7 +15389,7 @@ Func _YTS_NewVideosWindow(ByRef $aCIds, ByRef $aCTitles, ByRef $aCChan, $nComb, 
     Local $btnClose = GUICtrlCreateButton(_T("Close"), 10, 390, 500, 34)
     Local $aIds[$nComb + 1], $aTit[$nComb + 1], $aTyp[$nComb + 1], $i
     For $i = 0 To $nComb - 1
-        _GUICtrlListBox_AddString($lst, ($i + 1) & ". " & $aCChan[$i] & " - " & $aCTitles[$i])
+        _GUICtrlListBox_AddString($lst, _ListNum($i + 1) & $aCChan[$i] & " - " & $aCTitles[$i])
         $aIds[$i + 1] = $aCIds[$i]
         $aTit[$i + 1] = $aCTitles[$i]
         $aTyp[$i + 1] = "video"
@@ -14322,13 +15555,81 @@ Func _YTS_SubsWindow($hParent = 0)
     GUIDelete($hGui)
 EndFunc
 
+Func _ShowNewContentDialog()
+    Local $iP = $g_iNewPodShow, $iY = $g_iNewYTShow, $sMsg
+    If $iP > 0 And $iY > 0 Then
+        $sMsg = _TF("New content: {1} new podcast episodes and {2} new YouTube videos.", $iP, $iY)
+    ElseIf $iP > 0 Then
+        $sMsg = _TF("New content: {1} new podcast episodes.", $iP)
+    Else
+        $sMsg = _TF("New content: {1} new YouTube videos.", $iY)
+    EndIf
+    _AppSoundPlay(@ScriptDir & "\sounds\new_content.wav")
+
+    Local $hGui = GUICreate(_T("New content"), 420, 190, -1, -1, BitOR($WS_CAPTION, $WS_SYSMENU), $WS_EX_TOPMOST)
+    GUISetBkColor($COLOR_BLUE)
+    GUICtrlCreateLabel($sMsg, 15, 12, 390, 40)
+    GUICtrlSetColor(-1, 0xFFFFFF)
+    Local $btnWatch = -100, $btnEpisodes = -100, $iTop = 55
+    If $g_iNewVid > 0 Then
+        $btnWatch = GUICtrlCreateButton(_T("&Watch new video"), 20, $iTop, 380, 32)
+        $iTop += 40
+    EndIf
+    If $iP > 0 Then
+        $btnEpisodes = GUICtrlCreateButton(_T("&Open new episodes"), 20, $iTop, 380, 32)
+        $iTop += 40
+    EndIf
+    Local $btnClose = GUICtrlCreateButton(_T("&Close"), 20, $iTop, 380, 32)
+    Local $hEsc = GUICtrlCreateDummy()
+    Local $aAcc[1][2] = [["{ESC}", $hEsc]]
+    GUISetAccelerators($aAcc, $hGui)
+    Local $idFirst = ($btnWatch <> -100) ? $btnWatch : (($btnEpisodes <> -100) ? $btnEpisodes : $btnClose)
+    GUICtrlSetState($idFirst, $GUI_DEFBUTTON)
+    GUISetState(@SW_SHOW, $hGui)
+    WinActivate($hGui)
+    ControlFocus($hGui, "", $idFirst)
+
+    Local $bWatched = False, $bOpened = False
+    While 1
+        Local $nMsg = _GuiMsg($hGui)
+        Switch $nMsg
+            Case $GUI_EVENT_CLOSE, $btnClose, $hEsc
+                ExitLoop
+            Case $btnWatch
+                GUISetState(@SW_HIDE, $hGui)
+                Local $aSvI = $aSearchIds, $aSvT = $aSearchTitles, $aSvY = $aSearchTypes, $iSvN = $iTotalLoaded
+                $aSearchIds = $g_aNewVidId
+                $aSearchTitles = $g_aNewVidTitle
+                $aSearchTypes = $g_aNewVidType
+                $iTotalLoaded = $g_iNewVid
+                _PlayLoop(0, False)
+                $aSearchIds = $aSvI
+                $aSearchTitles = $aSvT
+                $aSearchTypes = $aSvY
+                $iTotalLoaded = $iSvN
+                $bWatched = True
+                If $iP = 0 Or $bOpened Then ExitLoop
+                GUISetState(@SW_SHOW, $hGui)
+                WinActivate($hGui)
+            Case $btnEpisodes
+                GUISetState(@SW_HIDE, $hGui)
+                _Pod_NewEpisodes(0)
+                $bOpened = True
+                If $g_iNewVid = 0 Or $bWatched Then ExitLoop
+                GUISetState(@SW_SHOW, $hGui)
+                WinActivate($hGui)
+        EndSwitch
+    WEnd
+    GUIDelete($hGui)
+EndFunc
+
 Func _Sub_StartupCheck()
     If $g_bSubWindowOpen Then Return
     AdlibUnRegister("_Sub_StartupCheck")
     Local $aPod = _Pod_SubLoad(), $aYT = _YTS_Load()
     Local $nP = 0, $nY = 0, $i, $k = 0
     If IsArray($aPod) Then $nP = UBound($aPod)
-    If IsArray($aYT) Then $nY = UBound($aYT)
+    If IsArray($aYT) And FileExists($YT_DLP_PATH) Then $nY = UBound($aYT)
     If $nP + $nY = 0 Then Return
     Local $aJobs[$nP + $nY][4]
     For $i = 0 To $nP - 1
@@ -14351,6 +15652,7 @@ Func _Sub_StartupCheck()
     $g_iSubPid = 0
     $g_iSubNewPod = 0
     $g_iSubNewYT = 0
+    $g_iNewVid = 0
     AdlibRegister("_Sub_Tick", 300)
 EndFunc
 
@@ -14390,7 +15692,18 @@ Func _Sub_Tick()
     $g_iSubPid = 0
     Local $aIds[1], $aTit[1]
     Local $n = _YTS_Parse(BinaryToString($g_bSubData, 4), $aIds, $aTit)
-    If $n > 0 Then _Sub_Record("yt", $g_aSubJobs[$g_iSubJobI][1], _YTS_NewCount($aIds, $n, $g_aSubJobs[$g_iSubJobI][2]), $aIds[0])
+    If $n > 0 Then
+        Local $iNew = _YTS_NewCount($aIds, $n, $g_aSubJobs[$g_iSubJobI][2])
+        If _Sub_Record("yt", $g_aSubJobs[$g_iSubJobI][1], $iNew, $aIds[0]) Then
+            For $k = 0 To $iNew - 1
+                If $g_iNewVid >= 300 Then ExitLoop
+                $g_iNewVid += 1
+                $g_aNewVidId[$g_iNewVid] = $aIds[$k]
+                $g_aNewVidTitle[$g_iNewVid] = $aTit[$k]
+                $g_aNewVidType[$g_iNewVid] = "video"
+            Next
+        EndIf
+    EndIf
     $g_iSubJobI += 1
 EndFunc
 
@@ -14411,15 +15724,16 @@ EndFunc
 
 Func _Sub_Record($sType, $sId, $iNew, $sNewestKey)
     _Sub_SetNew($sType, $sId, $iNew)
-    If $iNew <= 0 Then Return
+    If $iNew <= 0 Then Return False
     Local $sKey = $sType & ":" & $sId
-    If _Sub_NotifiedGet($sKey) = _Pod_Clean($sNewestKey) Then Return
+    If _Sub_NotifiedGet($sKey) = _Pod_Clean($sNewestKey) Then Return False
     _Sub_NotifiedSet($sKey, $sNewestKey)
     If $sType = "pod" Then
         $g_iSubNewPod += $iNew
     Else
         $g_iSubNewYT += $iNew
     EndIf
+    Return True
 EndFunc
 
 Func _Sub_Finish()
@@ -14428,16 +15742,10 @@ Func _Sub_Finish()
     $g_iSubNewPod = 0
     $g_iSubNewYT = 0
     If $iP + $iY = 0 Then Return
-    _AppSoundPlay(@ScriptDir & "\sounds\new_content.wav")
-    Local $s
-    If $iP > 0 And $iY > 0 Then
-        $s = _TF("New content: {1} new podcast episodes and {2} new YouTube videos.", $iP, $iY)
-    ElseIf $iP > 0 Then
-        $s = _TF("New content: {1} new podcast episodes.", $iP)
-    Else
-        $s = _TF("New content: {1} new YouTube videos.", $iY)
-    EndIf
-    _NVDA_Speak($s)
+    ; The main loop shows the dialog: a modal window must not run inside a timer.
+    $g_iNewPodShow = $iP
+    $g_iNewYTShow = $iY
+    $g_bNewContent = True
 EndFunc
 
 
@@ -14457,7 +15765,8 @@ Func _AppLog_Start()
     _AppLog("START", "Version " & $version & " | " & @OSVersion & " " & @OSArch & " build " & @OSBuild & " | " & @ScriptDir)
     Local $aNeed[3] = ["yt-dlp.exe", "deno.exe", "ffmpeg.exe"]
     For $i = 0 To 2
-        _AppLog("CHECK", $aNeed[$i] & (FileExists(@ScriptDir & "\lib\" & $aNeed[$i]) ? " found" : " MISSING in lib"))
+        Local $sNeedDir = ($aNeed[$i] = "ffmpeg.exe") ? @ScriptDir & "\lib" : $YT_COMPONENTS_DIR
+        _AppLog("CHECK", $aNeed[$i] & (FileExists($sNeedDir & "\" & $aNeed[$i]) ? " found" : " MISSING in " & $sNeedDir))
     Next
     OnAutoItExitRegister("_AppLog_Exit")
 EndFunc

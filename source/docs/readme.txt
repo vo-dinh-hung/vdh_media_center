@@ -9,7 +9,9 @@ Play a direct link: You can watch videos directly from YouTube or sites that sup
 Download from Link: This function allows you to paste the YouTube link to download the video. When you paste the link to the entire playlist, it will download the entire playlist. Note: Downloading the playlist takes quite a long time. You can currently download MP4, WebM, MP3, WAV, and M4A videos. Additionally, you can also download videos from other sites outside of YouTube. Tick "Split into chapters (one file per chapter)" to also get one file for each chapter of the video (for example "01 - Introduction.mp3"). It works with every format, MP3, M4A, WAV, OGG, MP4 and WebM, and is also in the Download Options of a video from the search results, in Download all favorites and in Download Collection. If the video has no chapters, you only get the normal file.
 Search Videos and Music: This function allows you to search for a song or video of your choice. When you press this button, a "Enter keyword to search" box will appear where you can enter your desired result. For example, the result might be "hello". After entering the result, find the search button and press it. When you press the search button, another interface will appear where you can use the up and down arrow keys or navigate with your mouse to browse through the list boxes. After finding the desired result, press it again, and the options interface will appear. You can do whatever you want with this interface; you can play, download, or copy the video link to your clipboard.
 Search History: Search history will be stored for convenient searching. Press Enter (or double click) on a keyword to search it again straight away, Delete From History removes it, and Esc closes the window.
+Saved Bookmarks (Alt+M): press B while playing to save the position. In the list press Enter to play from there, F2 to add a note, Delete to remove it. Use Delete all bookmarks to clear the list.
 Favorite Video: A list of favorite videos will appear when clicking this button. If there are no favorite videos, you will be prompted. The window also has a Download all favorites button (alt+d): choose the format and bitrate, optionally tick Split into chapters, and all your favorite videos are downloaded one after another.
+Sharing lists: in Favorite Videos use Export favorites (Alt+X) or Import favorites (Alt+I); in Your Collections use Export Collection or Import Collection. Importing favorites adds only new videos; importing a collection creates a new one.
 Your collection: You can watch your favorite collections with the best videos.
 Watch History: Review the history of videos you've watched before.
 Play Queue: Shows the songs waiting to play. Add songs from the context menu of a list (Add to queue) or from the Options menu of the player. The queue plays in the order the songs were added and each song is removed from it when it starts. When the queue is empty, playback goes back to the list you were listening to, with the song after the one that was playing before the queue. Press alt+up / alt+down in the queue window to change the order. Press enter on a song to play it (control+enter plays it as audio); the applications key or shift+f10 opens the same context menu as the YouTube results, with Remove from queue instead of Add to queue. The window also has a Clear all queue button and a Close button.
@@ -27,6 +29,7 @@ We have designed a help menu where you can find every valuable information
 about: reading information (app_name, version v.v).
 readme: Read the software instructions.
 contact: Contribute ideas for software development.
+Download YouTube Components: downloads yt-dlp and Deno into %APPDATA%\VDHMediaCenter\YouTube components. They are needed for YouTube search, playback and download. When they are missing, you are asked at each start; answer No to download them later. After the download finishes, the application asks to restart; choose Yes to restart now.
 Updates: a submenu of the Help menu with the two items below.
 Check application updates: checks whether a newer version of this software is available.
 Check YouTube components updates: checks for new versions of yt-dlp and Deno, the components used to play and download from YouTube, and updates them.
@@ -42,13 +45,15 @@ main shortcut:
 We have assigned keyboard shortcuts for you to easily use the software and be flexible in your operations.
 home: beginning of the video
 end: end of a video
-control+k: copy the video link (opens a dialog to choose the standard link or the short youtu.be link).
+control+k: copy the standard video link (youtube.com/watch?v=...) straight to the clipboard. A message box confirms it, also for time and range links copied with control+c in the player.
+control+shift+k: copy the short video link (youtu.be/...) straight to the clipboard. Both keys work in the player, search results, favorites, history, the play queue and collections.
 control+left/right: pan left and pan right.
 c: copy the title of the track you are listening to (no dialog, only a spoken/status message).
 alt+left/right: rewind / fast forward exactly 1 minute.
 control+q: add the song you are listening to the play queue (player).
 control+shift+q: open the play queue (player).
-alt+g: go to channel.
+alt+g: open the channel of the video in the application (player, favorites, history).
+alt+shift+g: open the channel of the video in the browser.
 alt+b: open in Browser.
 alt+h: Search History.
 control+shift+u: check application updates.
@@ -63,9 +68,11 @@ Shift + N: Next Video.
 Shift + B: Previous Video.
 N: Toggle Auto Next (Recommended Videos).
 Ctrl + W: Exit Application.
-S / D / F: Change Speed (Fast / Normal / Slow).
+S / D / F: Change Speed (Slower / Normal / Faster).
 (Minus) / = (Equal): Decrease / Increase the seek step (seconds jumped by arrows).
-Ctrl + Shift + E: to toggle Cinema Mode (Fullscreen).
+Ctrl + Shift + F: turn full screen on or off (video only).
+Ctrl + Shift + E / Ctrl + Alt + E: next / previous equalizer preset while playing.
+Ctrl + Shift + V / Ctrl + Alt + V: next / previous voice enhancement level.
 ctrl+shift+c: activate comments video.
 ctrl+enter: play as audio.
 control+shift+s: activate settings
@@ -74,6 +81,8 @@ Left Bracket [: Start selection.
 Right Bracket ]: End selection.
 alt+o: go to option menu (Use only in music player).
 control+s: Save selection as.
+b: save a bookmark.
+l: repeat the selection between [ and ] on or off (player).
 control+shift+d: Video Description...
 left/right arrow: rewind/fast forward
 alt+w: watch history
@@ -126,7 +135,7 @@ Enter opens a channel with its latest 100 videos; the videos published since you
 Delete unsubscribes. Check for new videos counts the new videos of each channel. New videos lists the new videos of all channels (Enter plays, Ctrl+Enter plays as audio); after you have seen the list they are no longer new.
 
 new content:
-When a podcast or a YouTube channel you follow publishes something new, the application plays new_content.wav and says how many new episodes and videos there are.
+When a podcast or a YouTube channel you follow has something new at startup, the application plays new_content.wav and shows a dialog. Watch new video (Enter) plays the new videos as video, Open new episodes lists the new podcast episodes, and Close dismisses the dialog.
 If "Check subscriptions for new content on startup" is on (Settings > General, on by default), the application checks quietly each time it starts. If nothing is new, you hear nothing. If it is off, nothing is checked at startup; use Check for new episodes (Podcasts > My subscriptions) and Check for new videos (YouTube Subscriptions) when you want to look.
 The same news is announced only once.
 
@@ -137,8 +146,23 @@ Audio files and videos on your computer: chapters stored in the file are read wi
 Podcasts: the chapters file of the feed, or lines such as 12:30 Title in the show notes (at least three).
 voice enhancement:
 Makes speech clearer. Light is gentle, Strong helps with quiet or unclear recordings. A compressor evens out loud and quiet voices and an equalizer lifts the speech range (the equalizer part is used only when the equalizer in Settings is Off). Change it in Settings > Player > Voice enhancement, or press control+shift+v in the player: it switches Off, Light and Strong while you listen (the sound restarts at the same position for a moment). It also works for the radio from the next station.
+stream cache:
+The stream link of a YouTube or SoundCloud item is saved in stream_cache.dat in %APPDATA%\VDHMediaCenter\cache. Playing it again starts without fetching the link, until the link expires or stops working (usually a few hours for YouTube). A link is saved only after it has played for 3 seconds; if loading or playback fails, nothing is saved. Live streams are not saved. The file holds links only, not audio or video; you can delete it at any time.
 search sources:
 In the Search window, Source chooses where to search: YouTube (default) or SoundCloud. The Filter list is used for YouTube only. SoundCloud uses the keyword search of yt-dlp.
+search filters:
+- No Filter: normal YouTube search.
+- Video / Shorts / Channels / Playlist / Movies: only that kind of result. Shorts also adds the word "shorts" to the keyword.
+- Live streams: only videos broadcasting live now (formerly "lives").
+- Today / This Week / This Month / This Year: videos uploaded in that period, in YouTube's order.
+- Under 4 minutes / 4 - 20 minutes / Over 20 minutes: videos of that length, checked again by the application. Live streams are left out.
+- 4K / HD: videos available in 4K, or in HD.
+- Subtitles: videos with subtitles or captions.
+- Creative Commons: videos published under a Creative Commons licence.
+- Location: videos that have a location attached. It does not mean videos near you.
+- Most recent: collects videos from today, this week and this year and lists the newest first (replaces "upload date"). Dates are approximate, one batch only.
+- Most viewed: asks YouTube to favour popular videos.
+- Rating: YouTube removed sorting by rating in 2026, so this may give normal results.
 radio shortcut:
 Below are the keyboard shortcuts in the radio player window:
 enter: play the selected station.
@@ -158,7 +182,7 @@ listen file shortcut:
 Below are the keyboard shortcuts in the music player interface (only applicable to the "listen to audio file" feature):
 listen file:
 space: play/pause
-S / D / F: Change Speed (Fast / Normal / Slow).
+S / D / F: Change Speed (Slower / Normal / Faster).
 home: beginning of the video
 end: end of the video
 1 through 9: Jump to 10% through 90% of the video duration.
@@ -173,11 +197,12 @@ control+alt+l: activate view lyrics.
 control+e: open the equalizer.
 listen Folder:
 n: next file
-b: previous file
+shift+b: previous file
+b: save a bookmark
 control+home: first file
 control+end: last file
 space: play/pause
-S / D / F: Change Speed (Fast / Normal / Slow).
+S / D / F: Change Speed (Slower / Normal / Faster).
 home: beginning of the video
 end: end of the video
 1 through 9: Jump to 10% through 90% of the video duration.
@@ -192,7 +217,7 @@ option menu:
 you can access in music player.
 play: activate play video.
 Play as audio : allows you to listen to music as audio.
-Go to channel: You can go to the official you tube channel.
+Navigate to the channel: a submenu with two items. Open in app lists the videos of the channel inside the application (in the player, playback closes first). Open in browser opens the channel page in your web browser.
 download: download video from you tube.
 Select Format: You can choose from many different formats.
 Select Bitrate: You can choose the bitrate you want.
@@ -203,7 +228,7 @@ Numbering
 Numbering and create subdirectory
 download button: when press, activate download video.
 cancel button: cancel download or close interface.
-copy link : opens a dialog where you choose the standard link (youtube.com/watch?v=...) or the short link (youtu.be/...) to copy and paste in editing tools. Use the Close button or Esc to close it. Links of SoundCloud and other sites have no short form, so they are copied (or shared) straight away without this dialog.
+copy link : opens a dialog where you choose the standard link (youtube.com/watch?v=...) or the short link (youtu.be/...) to copy and paste in editing tools. Use the Close button or Esc to close it. Links of SoundCloud and other sites have no short form, so they are copied (or shared) straight away without this dialog. Keyboard: Ctrl+K copies the standard link and Ctrl+Shift+K copies the short link without opening the dialog. A playlist or channel has only one link, so it is copied straight away.
 Add to queue: Adds the video to the play queue.
 Play queue: Opens the play queue.
 Add to download queue: Adds the video to the download queue.
@@ -224,6 +249,7 @@ facebook.
 When you choose a service, a dialog asks which link to share: the standard link (youtube.com/watch?v=...) or the short link (youtu.be/...). Use the Cancel button or Esc to close it without sharing.
 settings
 You can customize your favorite features in this settings section. Press F1 on any option to hear a short description of it.
+Press Enter in Settings to activate the OK button, which saves your changes.
 General tab
 This tab will give you a few options:
 Application language(requires restart): You can choose the language that is easiest for you to understand.
@@ -236,6 +262,18 @@ Turn off sound in application: If you're feeling too dissatisfied with the sound
 show logo when the application start: If selected, the logo sound will be on, and off if you deselect it.
 Remember where I stopped in each audio file (Resume): when you open an audio file from your computer again, it continues from where you stopped. Each file remembers its own position.
 Show license confirmation when the application starts: when selected, the license is confirmed each time the application starts: the door sound is played and you hear that the license is accepted. When cleared, the door sound is not played and the application opens straight away.
+SponsorBlock: skips marked parts of YouTube videos automatically, both when watching and when playing as audio. It is off by default. When you turn it on, you can choose the kinds of parts to skip (all five are selected by default).
+Enable SponsorBlock (Auto-skip sponsor segments): turns the feature on or off (off by default). When it is off, the six options below are hidden.
+Sponsor: paid promotions and advertisements inside the video.
+Intro: long creator introductions and opening animations.
+Outro: end cards and credits.
+Self-promotion: the creator's merchandise and other channels.
+Interaction: reminders to like or subscribe.
+With the last option cleared, each part is skipped only once each time you play the video, so you can rewind to hear it. Changes apply from the next video you play.
+Also skip after seeking or pressing Home (on by default): marked parts are skipped again after you seek or press Home. Rewinding into one goes to just before it.
+The list of parts comes from the free public SponsorBlock server, so no own server is needed. It is made by volunteers, so some videos have nothing marked. The ID of the video you play is sent to that server.
+Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/
+This license covers the SponsorBlock data only and is separate from the license of this software.
 Player tab
 In this tab there will be a number of options used for the music player:
 Audio Output Device: choose which sound device (speakers, headphones...) the player uses.
@@ -252,14 +290,21 @@ After Video Finishes: chooses what the player does when a video ends.
 Close the player: closes the player window.
 Replay video: plays the same video again.
 Do nothing: the player stays open and nothing happens.
+Next video: plays the next video in the list.
+Auto play next track: the next track plays by itself (same as N in the player).
+Repeat: the current track plays again each time it finishes (same as R). Repeat and Auto play next track take priority over After Video Finishes.
 Fast Forward Interval (Seconds): how many seconds the right arrow key jumps forward.
 Rewind Interval (Seconds): how many seconds the left arrow key jumps back.
 Continue watching (Resume from last position): when you open a video again, it continues from where you stopped.
 Save watch history: records the videos you watch so they appear in Watch History.
+Watch history order: shown only when Save watch history is checked. Choose whether the most recently watched video is at the top (default) or at the bottom of Watch History.
 Save search history: keeps your search keywords so they appear in Search History.
+Search history order: shown only when Save search history is checked. Choose whether your most recent search is at the top (default) or at the bottom of Search History.
 Play button action: chooses which player opens when you press the Play button.
 Play with the computer's default player: opens the video in the media player installed on your computer.
 Play with the application's default player: plays inside the app's own player.
+Play video in full screen: off by default. Videos open in full screen; Ctrl + Shift + F in the player turns the same option on or off.
+Remember the volume level: off by default. When on, the volume you set is kept for the next start; when off, pressing OK sets the volume back to 100% and each start uses 100%.
 Audio channels: Chooses how the left and right audio channels are played: normal stereo, swapped channels, only the left ear, only the right ear, or mono (both channels mixed together). The change is applied to the music immediately.
 Stereo (Normal): It is applied default.
 Reverse stereo: Swap left and right channels.
@@ -286,6 +331,7 @@ Sample rate: choose the sampling rate, or keep the one the station uses (Same as
 Stop recording automatically after (minutes, 0 = never): the recording stops by itself after this many minutes.
 Recording volume (0-100): how loud the recordings are. 100 is the full volume of the station.
 Search tab
+Add numbers before items in lists: off by default. When on, list items start with 1., 2., 3. When off, you can jump to an item by typing its first letter.
 In this tab you can customize search settings:
 Automatically search after voice input: searches right after you finish speaking, without pressing the search button.
 Enable typing sounds in search box: plays a sound for each key you type in the search boxes (search window and podcasts).

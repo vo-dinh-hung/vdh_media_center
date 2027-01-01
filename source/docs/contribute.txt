@@ -12,3 +12,5 @@ Thank you developers for constantly working to bring users new experiences and p
   - Added mechanism to view direct links from YouTube and supported sites.
   - Markdown removal mechanism has been applied in relevant sections.
   - Fixed most unexpected errors.
+- SponsorBlock (created by Ajay Ramachandran) and its volunteer contributors:
+  - provide the data used to skip segments in YouTube videos, under CC BY-NC-SA 4.0, from https://sponsor.ajay.app/

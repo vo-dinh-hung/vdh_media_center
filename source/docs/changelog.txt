@@ -1,3 +1,38 @@
+changes for version 3.4
+- update the FFmpeg library to the new version.
+- add a stream link cache (stream_cache.dat): playing the same YouTube or SoundCloud item again starts much faster while its link is still valid. A link is saved only after it has really played.
+- add search filters: Movies, Today, This Year, Under 4 minutes, 4 - 20 minutes, Over 20 minutes, HD, Subtitles, Creative Commons, Location and Most recent.
+- change: the "lives" filter is now called "Live streams", and "upload date" is replaced by "Most recent" (YouTube no longer sorts by date, so the application sorts the results itself).
+- fix: live videos in search results are recognised and marked [LIVE] in more cases.
+- change: "No Filter" is now the first item in the search Filter list.
+- add "Play video in full screen" in Settings > Player, kept in step with the full screen shortcut.
+- add Ctrl+Alt+E and Ctrl+Alt+V in the player to go back to the previous equalizer preset or voice enhancement level.
+- add Ctrl+Shift+E in the player to switch the equalizer preset while playing. Cinema mode is now called Full screen and uses Ctrl+Shift+F.
+- add: after the YouTube components have been downloaded, the application asks to restart; press Yes to restart right away.
+- change: when new YouTube videos or podcast episodes are found at startup, the application plays new_content.wav and shows a dialog with "Watch new video" (press Enter to play it as video), "Open new episodes" (for new podcasts) and "Close".
+- change: "Go to channel" is now a "Navigate to the channel" submenu with "Open in app" and "Open in browser". The shortcuts changed too: Alt+G opens the channel in the application and Alt+Shift+G opens it in the browser.
+- add "Add numbers before items in lists" in Settings > Search (off by default). When it is off, list items have no leading numbers, so you can jump to an item by typing its first letter.
+- add "Download YouTube Components" in the Help menu. yt-dlp and Deno are now kept in %APPDATA%\VDHMediaCenter\YouTube components (existing copies in the lib folder are moved there). When they are missing, the application asks at each start whether to download them; if you answer No, it still runs.
+- downloading or updating yt-dlp and Deno now plays the update sounds and music.
+- fix: links containing quotation marks or line breaks can no longer run unwanted commands.
+- fix: configuration backup and restore now work when the path contains an apostrophe. Backups do not include the YouTube components or the log files.
+- fix: if unzip.exe cannot be started during an update, an error is now shown instead of the application just closing.
+- add missing Vietnamese translations, including the details shown in search results.
+- add "Auto play next track" and "Repeat" options in Settings > Player, and a "Next video" choice under "After Video Finishes".
+- add Saved Bookmarks to the main menu (Alt+M). Press B while playing an online video, audio file or podcast to bookmark the position; open the list to play from there, add a note (F2), delete it or delete all bookmarks.
+- change: in local folder playback, the previous file is now Shift+B, because B saves a bookmark. Shift+N also goes to the next file.
+- add selection repeat in the player: mark the start with [ and the end with ], then press L to repeat that part; press L again to stop. It also works with local files and podcasts.
+- add export and import of favorites (Alt+X / Alt+I) and of collections, so you can share your lists. Importing favorites adds only videos you do not have; importing a collection always creates a new one.
+- Ctrl+K now copies the standard link straight away and Ctrl+Shift+K copies the short link, in the player, search results, favorites, history, the play queue and collections. Copy Link in the menus still opens the dialog. In the player you can change both keys in the keyboard shortcut settings.
+- change: confirmations for copying video links, including time and range links from the player, are now shown in a message box.
+- fix: copying, sharing or opening in the browser a playlist or channel no longer produces a video link. Playlists and channels have only one link, so it is used straight away without asking.
+- add SponsorBlock: parts of YouTube videos marked by the community (sponsor, intro, outro, self-promotion, interaction reminders) are skipped automatically. It is off by default; turn it on with "Enable SponsorBlock" in Settings > General, where you can also choose which kinds of parts to skip (all five are selected by default). No own server is needed.
+- Uses SponsorBlock data licensed under CC BY-NC-SA 4.0 from https://sponsor.ajay.app/
+- add "Also skip after seeking or pressing Home" under SponsorBlock in Settings (on by default): marked parts are skipped again after you seek or press Home, and rewinding into one goes to just before it.
+- Now you can press enter in the settings to activate the OK button instead of having to find for it like before.
+- add "Watch history order" and "Search history order" options in Settings > Player: choose whether the newest item is at the top (default) or at the bottom. Each option is shown only when the matching "Save ... history" box is checked.
+- add a "Remember the volume level" option in Settings > Player (off by default): when it is on, the application keeps your volume for the next start; when it is off, pressing OK sets the volume back to 100% and each start uses 100%.
+
 changes for version 3.3
 - We have fixed the long-standing issue where the software was unable to play music from YouTube. Thank you to all the users who reported this.
 - Now the list of countries with radio will be more complete.
